@@ -326,6 +326,97 @@ class Recall:
                 contagem_por_nota[nid] = cnt + 1
         return resultado
 
+    def recall_vetorial(
+        self,
+        consulta: str,
+        *,
+        k: int = 8,
+        budget_tokens: int = 2000,
+        tags: Optional[List[str]] = None,
+        tipos: Optional[List[str]] = None,
+        status: Optional[List[str]] = None,
+        entidade: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        explicar: bool = False,
+    ) -> List[Resultado]:
+        """Busca APENAS semântica (embeddings + cosseno), sem BM25/RRF.
+        
+        Útil para consultas conceituais onde palavras-chave falham.
+        
+        Args:
+            consulta: Texto da consulta
+            k: Número máximo de resultados
+            budget_tokens: Orçamento de tokens para resultados
+            tags: Filtrar por tags (todas devem estar presentes)
+            tipos: Filtrar por tipo (facto, decisao, preferencia, experiencia, observacao)
+            status: Filtrar por status (ativo, rascunho, arquivado)
+            entidade: Filtrar por entidade (ex: "João", "Projeto Alpha")
+            since: Data ISO (ex: "2026-01-01") - só notas modificadas depois
+            until: Data ISO (ex: "2026-12-31") - só notas modificadas antes
+            explicar: Se True, inclui breakdown do score na origem
+        """
+        from datetime import datetime, timezone
+        
+        # Converte since/until strings para nanossegundos
+        since_ns = None
+        until_ns = None
+        if since:
+            try:
+                dt = datetime.fromisoformat(since)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                since_ns = int(dt.timestamp() * 1_000_000_000)
+            except ValueError:
+                pass
+        if until:
+            try:
+                dt = datetime.fromisoformat(until)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                until_ns = int(dt.timestamp() * 1_000_000_000)
+            except ValueError:
+                pass
+        
+        ids_permitidos = self._ids_permitidos(
+            tags=tags,
+            tipos=tipos,
+            status=status,
+            entidade=entidade,
+            since_ns=since_ns,
+            until_ns=until_ns,
+        )
+        
+        # APENAS busca semântica (sem BM25, sem RRF)
+        sem = self._semantica(consulta, ids_permitidos, self.candidatos_por_pesquisa)
+        
+        if not sem:
+            return []  # graceful degradation: sem embeddings = sem resultados
+        
+        # Para busca vetorial pura, o score é só o cosseno
+        fundidos: List[Tuple[int, int, float, Dict[str, int]]] = []
+        for tid, nid, score_cos in sem:
+            # Obtém nota_id do trecho
+            row = self.indexador.con.execute("SELECT nota_id FROM trechos WHERE id = ?", (tid,)).fetchone()
+            if row:
+                fundidos.append((tid, row[0], score_cos, {"sem": 1}))
+        
+        # Diversidade
+        fundidos = self._diversificar(fundidos)
+        
+        # Empacota resultados (sem peso_recencia/peso_confianca para busca vetorial pura)
+        resultados = self._empacotar_resultados(fundidos, k, budget_tokens, 0.0, 0.0, explicar)
+        
+        if explicar:
+            # Adiciona info de debug
+            for r in resultados:
+                r.origem["explicar"] = {
+                    "sem_count": len(sem),
+                    "ids_permitidos": len(ids_permitidos),
+                }
+        
+        return resultados
+
     def _calcular_score_final(
         self,
         score_rrf: float,

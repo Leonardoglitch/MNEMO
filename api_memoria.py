@@ -235,6 +235,56 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         modo = itens[0]["modo"] if itens else "vazio"
         return {"resultados": itens, "modo": modo}
 
+    @app.get("/memoria/recall/vetorial")
+    def recall_vetorial_endpoint(
+        s: Servicos = Depends(obter_servicos),
+        consulta: str = Query(..., description="Consulta de busca"),
+        k: int = Query(8, ge=1, le=50),
+        budget_tokens: int = Query(2000, ge=100, le=10000),
+        tags: Optional[List[str]] = Query(None, description="Filtrar por tags (todas devem estar presentes)"),
+        tipos: Optional[List[str]] = Query(None, description="Filtrar por tipo: facto, decisao, preferencia, experiencia, observacao"),
+        status: Optional[List[str]] = Query(None, description="Filtrar por status: ativo, rascunho, arquivado"),
+        entidade: Optional[str] = Query(None, description="Filtrar por entidade (ex: Joao, Projeto Alpha)"),
+        since: Optional[str] = Query(None, description="Data ISO (ex: 2026-01-01) - so notas modificadas depois"),
+        until: Optional[str] = Query(None, description="Data ISO (ex: 2026-12-31) - so notas modificadas antes"),
+        explicar: bool = Query(False, description="Inclui breakdown do score na resposta"),
+    ) -> Dict[str, Any]:
+        """Busca APENAS semântica (embeddings + cosseno), sem BM25/RRF.
+        
+        Útil para consultas conceituais onde palavras-chave falham.
+        """
+        with s.lock:
+            resultados = s.recall.recall_vetorial(
+                consulta=consulta,
+                k=k,
+                budget_tokens=budget_tokens,
+                tags=tags,
+                tipos=tipos,
+                status=status,
+                entidade=entidade,
+                since=since,
+                until=until,
+                explicar=explicar,
+            )
+        itens = [
+            {
+                "nota_id": r.nota_id,
+                "nota_caminho": r.nota_caminho,
+                "nota_titulo": r.nota_titulo,
+                "trecho_id": r.trecho_id,
+                "trecho_ordem": r.trecho_ordem,
+                "titulo_secao": r.titulo_secao,
+                "texto": r.texto,
+                "score": r.score,
+                "origem": r.origem,
+                "citacao": r.citacao,
+                "modo": r.modo,
+            }
+            for r in resultados
+        ]
+        modo = itens[0]["modo"] if itens else "semantica"
+        return {"resultados": itens, "modo": modo}
+
     @app.post("/memoria/retain/vault")
     def retain_vault(
         s: Servicos = Depends(obter_servicos), reparar: bool = Query(False)
