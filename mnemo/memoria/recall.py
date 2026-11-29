@@ -16,7 +16,7 @@ from mnemo.memoria import (
     ConsultaCache,
     estimar_tokens,
 )
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
 
 
@@ -416,6 +416,215 @@ class Recall:
                 }
         
         return resultados
+
+    def timeline(
+        self,
+        *,
+        granularidade: str = "day",  # "day", "week", "month"
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        entidade: Optional[str] = None,
+        tipo: Optional[str] = None,
+        top_k_topicos: int = 5,
+    ) -> Dict[str, Any]:
+        """Agrega memórias em linha do tempo por período.
+        
+        Args:
+            granularidade: "day", "week" ou "month"
+            since: Data ISO inicial (ex: "2026-01-01")
+            until: Data ISO final (ex: "2026-12-31")
+            entidade: Filtrar por entidade específica
+            tipo: Filtrar por tipo (facto, decisao, preferencia, experiencia, observacao)
+            top_k_topicos: Quantos tópicos principais por bucket
+            
+        Returns:
+            Dict com granularidade, período e buckets da timeline
+        """
+        from datetime import datetime, timezone
+        from collections import Counter
+        import re
+        
+        # Valida granularidade
+        if granularidade not in ("day", "week", "month"):
+            raise ValueError(f"Granularidade inválida: {granularidade}. Use 'day', 'week' ou 'month'")
+        
+        # Converte since/until strings para nanossegundos
+        since_ns = None
+        until_ns = None
+        if since:
+            try:
+                dt = datetime.fromisoformat(since)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                since_ns = int(dt.timestamp() * 1_000_000_000)
+            except ValueError:
+                pass
+        if until:
+            try:
+                dt = datetime.fromisoformat(until)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                until_ns = int(dt.timestamp() * 1_000_000_000)
+            except ValueError:
+                pass
+        
+        # Obtém IDs permitidos com filtros
+        ids_permitidos = self._ids_permitidos(
+            tags=None,
+            tipos=[tipo] if tipo else None,
+            status=None,
+            entidade=entidade,
+            since_ns=since_ns,
+            until_ns=until_ns,
+        )
+        
+        if not ids_permitidos:
+            return {
+                "granularidade": granularidade,
+                "periodo": {"desde": since, "ate": until},
+                "buckets": []
+            }
+        
+        # Busca todas as notas no período (sem busca textual, só filtro temporal/entidade/tipo)
+        # Obtém todas as notas dos IDs permitidos com suas infos
+        placeholders = ",".join("?" for _ in ids_permitidos)
+        query = f"""
+            SELECT id, caminho, titulo, tipo, status, entidade, modificado_ns
+            FROM notas
+            WHERE id IN ({placeholders})
+            ORDER BY modificado_ns
+        """
+        rows = self.indexador.con.execute(query, ids_permitidos).fetchall()
+        
+        if not rows:
+            return {
+                "granularidade": granularidade,
+                "periodo": {"desde": since, "ate": until},
+                "buckets": []
+            }
+        
+        # Função para obter chave do bucket baseada na granularidade
+        def bucket_key(modificado_ns: int) -> str:
+            dt = datetime.fromtimestamp(modificado_ns / 1_000_000_000, tz=timezone.utc)
+            if granularidade == "day":
+                return dt.strftime("%Y-%m-%d")
+            elif granularidade == "week":
+                # ISO week format: YYYY-WWW
+                return dt.strftime("%G-W%V")
+            else:  # month
+                return dt.strftime("%Y-%m")
+        
+        def bucket_range(modificado_ns: int) -> Tuple[int, int]:
+            dt = datetime.fromtimestamp(modificado_ns / 1_000_000_000, tz=timezone.utc)
+            if granularidade == "day":
+                inicio = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+                fim = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+            elif granularidade == "week":
+                # Início da semana (segunda-feira)
+                inicio = dt - timedelta(days=dt.weekday())
+                inicio = inicio.replace(hour=0, minute=0, second=0, microsecond=0)
+                fim = inicio + timedelta(days=6, hours=23, minutes=59, seconds=59)
+            else:  # month
+                inicio = dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+                if dt.month == 12:
+                    fim = dt.replace(year=dt.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(microseconds=1)
+                else:
+                    fim = dt.replace(month=dt.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(microseconds=1)
+            return (
+                int(inicio.timestamp() * 1_000_000_000),
+                int(fim.timestamp() * 1_000_000_000)
+            )
+        
+        from datetime import timedelta
+        
+        # Agrupa por bucket
+        buckets: Dict[str, Dict[str, Any]] = {}
+        
+        for row in rows:
+            nid, caminho, titulo, tipo_nota, status_nota, entidade_nota, modificado_ns = row
+            
+            key = bucket_key(modificado_ns)
+            inicio_ns, fim_ns = bucket_range(modificado_ns)
+            
+            if key not in buckets:
+                buckets[key] = {
+                    "periodo": key,
+                    "inicio_ns": inicio_ns,
+                    "fim_ns": fim_ns,
+                    "notas": [],
+                    "tipos": Counter(),
+                    "entidades": Counter(),
+                    "termos": Counter(),
+                }
+            
+            bucket = buckets[key]
+            bucket["notas"].append(nid)
+            if tipo_nota:
+                bucket["tipos"][tipo_nota] += 1
+            if entidade_nota:
+                bucket["entidades"][entidade_nota] += 1
+            
+            # Extrai termos do título e caminho para tópicos
+            # Busca trechos da nota para extrair termos
+            trechos_query = "SELECT texto FROM trechos WHERE nota_id = ?"
+            trechos_rows = self.indexador.con.execute(trechos_query, (nid,)).fetchall()
+            for (texto,) in trechos_rows:
+                # Extrai palavras significativas (mais de 3 chars, não stopwords)
+                palavras = re.findall(r'\b[a-záàâãéêíóôõúüç]{4,}\b', texto.lower())
+                stopwords = {'para', 'sobre', 'entre', 'sobre', 'sobre', 'sobre', 'esta', 'este', 'essa', 'esses', 
+                            'aquela', 'aqueles', 'aquela', 'aqueles', 'muito', 'muitos', 'muitas', 'muita',
+                            'também', 'mais', 'menos', 'pelo', 'pela', 'pelos', 'pelas', 'pelo', 'pela',
+                            'quando', 'onde', 'como', 'porque', 'pois', 'logo', 'então', 'porém', 'contudo',
+                            'todavia', 'entretanto', 'mas', 'porem', 'logo', 'assim', 'pois', 'sim', 'não',
+                            'ser', 'ter', 'haver', 'fazer', 'dizer', 'ver', 'vir', 'ir', 'dar', 'fazer'}
+                for p in palavras:
+                    if p not in stopwords and len(p) >= 4:
+                        bucket["termos"][p] += 1
+        
+        # Constrói resultado final
+        buckets_ordenados = []
+        for key in sorted(buckets.keys()):
+            bucket = buckets[key]
+            inicio_ns = bucket["inicio_ns"]
+            fim_ns = bucket["fim_ns"]
+            
+            inicio_dt = datetime.fromtimestamp(inicio_ns / 1_000_000_000, tz=timezone.utc)
+            fim_dt = datetime.fromtimestamp(fim_ns / 1_000_000_000, tz=timezone.utc)
+            
+            total_notas = len(bucket["notas"])
+            
+            # Conta tipos
+            tipos_dict = dict(bucket["tipos"])
+            
+            # Entidades principais
+            entidades_principais = [e for e, _ in bucket["entidades"].most_common(5)]
+            
+            # Tópicos principais
+            topicos = [{"termo": t, "freq": f} for t, f in bucket["termos"].most_common(top_k_topicos)]
+            
+            buckets_ordenados.append({
+                "periodo": key,
+                "inicio": inicio_dt.strftime("%Y-%m-%d"),
+                "fim": fim_dt.strftime("%Y-%m-%d"),
+                "total_notas": total_notas,
+                "tipos": tipos_dict,
+                "entidades_principais": entidades_principais,
+                "topicos": topicos,
+            })
+        
+        # Determina período geral
+        todas_datas = [r[6] for r in rows]
+        periodo_inicio = datetime.fromtimestamp(min(todas_datas) / 1_000_000_000, tz=timezone.utc)
+        periodo_fim = datetime.fromtimestamp(max(todas_datas) / 1_000_000_000, tz=timezone.utc)
+        
+        return {
+            "granularidade": granularidade,
+            "periodo": {
+                "desde": periodo_inicio.strftime("%Y-%m-%d"),
+                "ate": periodo_fim.strftime("%Y-%m-%d"),
+            },
+            "buckets": buckets_ordenados,
+        }
 
     def _calcular_score_final(
         self,

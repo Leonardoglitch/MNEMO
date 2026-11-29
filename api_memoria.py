@@ -285,6 +285,28 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         modo = itens[0]["modo"] if itens else "semantica"
         return {"resultados": itens, "modo": modo}
 
+    @app.get("/memoria/timeline")
+    def timeline_endpoint(
+        s: Servicos = Depends(obter_servicos),
+        granularidade: str = Query("day", description="Granularidade: day, week, month"),
+        since: Optional[str] = Query(None, description="Data ISO inicial (ex: 2026-01-01)"),
+        until: Optional[str] = Query(None, description="Data ISO final (ex: 2026-12-31)"),
+        entidade: Optional[str] = Query(None, description="Filtrar por entidade (ex: Joao, Projeto Alpha)"),
+        tipo: Optional[str] = Query(None, description="Filtrar por tipo: facto, decisao, preferencia, experiencia, observacao"),
+        top_k_topicos: int = Query(5, ge=1, le=20, description="Quantos tópicos principais por bucket"),
+    ) -> Dict[str, Any]:
+        """Agrega memórias em linha do tempo por período (day/week/month)."""
+        with s.lock:
+            resultado = s.recall.timeline(
+                granularidade=granularidade,
+                since=since,
+                until=until,
+                entidade=entidade,
+                tipo=tipo,
+                top_k_topicos=top_k_topicos,
+            )
+        return resultado
+
     @app.post("/memoria/retain/vault")
     def retain_vault(
         s: Servicos = Depends(obter_servicos), reparar: bool = Query(False)

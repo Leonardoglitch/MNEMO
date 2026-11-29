@@ -895,6 +895,76 @@ def main() -> None:
                     ui.console.print(f"[error]Erro ao rejeitar: {e}[/error]")
                 continue
 
+            if texto.startswith("/timeline"):
+                if not memoria_auto:
+                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                    continue
+                assert recall is not None
+                parts = shlex.split(texto)
+                if len(parts) < 2:
+                    ui.console.print("[warning]Uso:[/warning] /timeline [--day|--week|--month] [--desde YYYY-MM-DD] [--ate YYYY-MM-DD] [--entidade \"João\"] [--tipo facto] [--top 5]")
+                    continue
+                
+                granularidade = "day"
+                desde = None
+                ate = None
+                entidade = None
+                tipo = None
+                top_k = 5
+                
+                i = 1
+                while i < len(parts):
+                    arg = parts[i]
+                    if arg == "--day":
+                        granularidade = "day"
+                    elif arg == "--week":
+                        granularidade = "week"
+                    elif arg == "--month":
+                        granularidade = "month"
+                    elif arg == "--desde" and i + 1 < len(parts):
+                        desde = parts[i + 1]
+                        i += 1
+                    elif arg == "--ate" and i + 1 < len(parts):
+                        ate = parts[i + 1]
+                        i += 1
+                    elif arg == "--entidade" and i + 1 < len(parts):
+                        entidade = parts[i + 1]
+                        i += 1
+                    elif arg == "--tipo" and i + 1 < len(parts):
+                        tipo = parts[i + 1]
+                        i += 1
+                    elif arg == "--top" and i + 1 < len(parts):
+                        try:
+                            top_k = int(parts[i + 1])
+                        except ValueError:
+                            pass
+                        i += 1
+                    i += 1
+                
+                ui.console.print(f"[info]Gerando timeline ({granularidade})...[/info]")
+                resultado = recall.timeline(
+                    granularidade=granularidade,
+                    since=desde,
+                    until=ate,
+                    entidade=entidade,
+                    tipo=tipo,
+                    top_k_topicos=top_k,
+                )
+                
+                if not resultado["buckets"]:
+                    ui.console.print("[muted]Nenhuma memória no período.[/muted]")
+                else:
+                    ui.console.print(f"[info]Timeline ({resultado['granularidade']}) — {resultado['periodo']['desde']} a {resultado['periodo']['ate']}[/info]")
+                    for bucket in resultado["buckets"]:
+                        ui.console.print(f"\n  [bold]{bucket['periodo']}[/bold] ({bucket['inicio']} a {bucket['fim']}) — {bucket['total_notas']} notas")
+                        if bucket["tipos"]:
+                            ui.console.print(f"    Tipos: {', '.join(f'{k}:{v}' for k,v in bucket['tipos'].items())}")
+                        if bucket["entidades_principais"]:
+                            ui.console.print(f"    Entidades: {', '.join(bucket['entidades_principais'][:5])}")
+                        if bucket["topicos"]:
+                            ui.console.print("    Tópicos: " + ", ".join(f'{t["termo"]}({t["freq"]})' for t in bucket["topicos"]))
+                continue
+
             if texto.lower() in {"/ajuda", "/help"}:
                 ui.console.print(Panel(
                     "NAVEGAÇÃO & HISTÓRICO\n"
@@ -940,7 +1010,8 @@ def main() -> None:
                     "  /confirmar <id>          # Confirma rascunho(s) pendente(s)\n"
                     "  /rejeitar <id>          # Elimina rascunho(s) pendente(s)\n"
                     "  /refletir        Consolida observações/opiniões por entidade (rascunhos)\n"
-                    "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n\n"
+                    "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n"
+                    "  /timeline        Timeline: --day|--week|--month --desde YYYY-MM-DD --ate YYYY-MM-DD --entidade \"João\" --tipo facto --top 5\n\n"
                     "OUTROS\n"
                     "  /salvar         Grava checkpoint da conversa em historico/\n"
                     "  /limpar         Limpa ecrã\n"
