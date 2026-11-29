@@ -199,6 +199,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     peso_recencia: float = Query(0.1, ge=0, le=1, description="Peso da recencia no ranking final"),
     peso_confianca: float = Query(0.15, ge=0, le=1, description="Peso da confianca no ranking final"),
     explicar: bool = Query(False, description="Inclui breakdown do score na resposta"),
+    adaptativo: bool = Query(False, description="Usa pesos adaptativos baseados em feedback historico"),
     ) -> Dict[str, Any]:
         """Busca hibrida avancada (BM25 + embeddings) com fusao RRF, filtros e ranking personalizado."""
         with s.lock:
@@ -215,6 +216,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                 peso_recencia=peso_recencia,
                 peso_confianca=peso_confianca,
                 explicar=explicar,
+                adaptativo=adaptativo,
             )
         itens = [
             {
@@ -307,10 +309,33 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             )
         return resultado
 
+    @app.post("/memoria/feedback")
+    def feedback_endpoint(
+    feedback: Dict[str, Any], s: Servicos = Depends(obter_servicos)
+    ) -> Dict[str, Any]:
+        """Registra feedback do usuario para adaptacao de pesos."""
+        from mnemo.memoria.adaptive import get_adaptive_weights, FeedbackRequest
+        adaptive = get_adaptive_weights()
+
+        # feedback esperado: {"query": "...", "resultado_idx": 0, "acao": "click|read|cite|skip", "util": 1-5, "tempo_leitura": 30.0}
+        fb = FeedbackRequest(
+        query=feedback.get("query", ""),
+        resultado_idx=feedback.get("resultado_idx", 0),
+        acao=feedback.get("acao", "click"),
+        util=feedback.get("util"),
+        tempo_leitura=feedback.get("tempo_leitura", 0.0),
+        )
+
+        adaptive.record_feedback(fb)
+        return {"status": "ok"}
+
+
+
     @app.post("/memoria/retain/vault")
     def retain_vault(
         s: Servicos = Depends(obter_servicos), reparar: bool = Query(False)
     ) -> Dict[str, Any]:
+        """Sincroniza todo o vault (retain_vault)."""
         """Sincroniza todo o vault (retain_vault)."""
         with s.lock:
             rel = s.retain.retain_vault(reparar=reparar)

@@ -272,12 +272,17 @@ class Recall:
         self,
         lex: List[Tuple[int, int, float]],
         sem: List[Tuple[int, int, float]],
+        peso_lex: Optional[float] = None,
+        peso_sem: Optional[float] = None,
     ) -> List[Tuple[int, int, float, dict[str, Any]]]:
         """
         Fusão RRF: score = sum(peso / (k0 + rank)).
         Devolve [(trecho_id, nota_id, score_rrf, {"lex": rank, "sem": rank, "score_lex": float, "score_sem": float}), ...]
         """
-        peso_lex, peso_sem = self.pesos_rrf
+        if peso_lex is None:
+            peso_lex = self.pesos_rrf[0]
+        if peso_sem is None:
+            peso_sem = self.pesos_rrf[1]
 
         # Rank de cada resultado em cada lista (1-indexed)
         rank_lex = {tid: i + 1 for i, (tid, _, _) in enumerate(lex)}
@@ -355,6 +360,7 @@ class Recall:
             since: Data ISO (ex: "2026-01-01") - só notas modificadas depois
             until: Data ISO (ex: "2026-12-31") - só notas modificadas antes
             explicar: Se True, inclui breakdown do score na origem
+            adaptativo: Se True, usa pesos adaptativos baseados em feedback histórico
         """
         from datetime import datetime, timezone
         
@@ -783,6 +789,7 @@ class Recall:
         peso_recencia: float = 0.1,
         peso_confianca: float = 0.15,
         explicar: bool = False,
+        adaptativo: bool = False,
     ) -> List[Resultado]:
         """Busca híbrida principal com filtros avançados.
         
@@ -799,6 +806,7 @@ class Recall:
             peso_recencia: Peso da recência no ranking final (0-1)
             peso_confianca: Peso da confiança no ranking final (0-1)
             explicar: Se True, inclui breakdown do score na origem
+            adaptativo: Se True, usa pesos adaptativos baseados em feedback histórico
         """
         from datetime import datetime, timezone
         
@@ -831,6 +839,15 @@ class Recall:
             until_ns=until_ns,
         )
 
+        # Determina pesos RRF
+        if adaptativo:
+            from mnemo.memoria.adaptive import get_adaptive_weights
+            adaptive = get_adaptive_weights()
+            peso_lex, peso_sem = adaptive.get_weights(consulta, {})
+            adaptive.record_result(consulta, peso_lex, peso_sem, 0)
+        else:
+            peso_lex, peso_sem = self.pesos_rrf
+
         # Busca lexical
         lex = self._bm25(consulta, ids_permitidos, self.candidatos_por_pesquisa)
 
@@ -838,7 +855,8 @@ class Recall:
         sem = self._semantica(consulta, ids_permitidos, self.candidatos_por_pesquisa)
 
         # Fusão RRF
-        fundidos = self._rrf_fusion(lex, sem)
+        # Fusão RRF com pesos adaptativos
+        fundidos = self._rrf_fusion(lex, sem, peso_lex, peso_sem)
 
         # Diversidade
         fundidos = self._diversificar(fundidos)

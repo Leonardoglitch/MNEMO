@@ -41,6 +41,14 @@ from mnemo.memoria.esquema import (
 from mnemo.memoria.retain import Retain
 from mnemo.memoria.recall import Recall, RecallParams
 from mnemo.memoria.reflect import Reflect, verificar_citacoes
+from mnemo.memoria.adaptive import (
+    QueryType,
+    QueryClassifier,
+    AdaptiveWeights,
+    FeedbackRequest,
+    get_adaptive_weights,
+    reset_adaptive_weights,
+)
 
 __all__ = [
     # modelos
@@ -74,6 +82,14 @@ __all__ = [
     # retain/recall/reflect
     "Retain",
     "Recall",
+    "RecallParams",
     "Reflect",
     "verificar_citacoes",
+    # adaptive
+    "QueryType",
+    "QueryClassifier",
+    "AdaptiveWeights",
+    "FeedbackRequest",
+    "get_adaptive_weights",
+    "reset_adaptive_weights",
 ]
