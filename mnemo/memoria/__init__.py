@@ -49,6 +49,23 @@ from mnemo.memoria.adaptive import (
     get_adaptive_weights,
     reset_adaptive_weights,
 )
+from mnemo.memoria.multimodal import (
+    ModalityType,
+    ExtractedContent,
+    CrossModalLink,
+    ContentExtractor,
+    MultimodalEmbedder,
+    CrossModalIndexer,
+    CLIPImageEmbedder,
+    CodeBERTEmbedder,
+    LayoutLMEmbedder,
+    ProjectionHead,
+    get_multimodal_embedder,
+    get_cross_modal_indexer,
+    reset_multimodal,
+    is_multimodal_available,
+    get_supported_modalities,
+)
 
 __all__ = [
     # modelos
@@ -92,4 +109,20 @@ __all__ = [
     "FeedbackRequest",
     "get_adaptive_weights",
     "reset_adaptive_weights",
+    # multimodal
+    "ModalityType",
+    "ExtractedContent",
+    "CrossModalLink",
+    "ContentExtractor",
+    "MultimodalEmbedder",
+    "CrossModalIndexer",
+    "CLIPImageEmbedder",
+    "CodeBERTEmbedder",
+    "LayoutLMEmbedder",
+    "ProjectionHead",
+    "get_multimodal_embedder",
+    "get_cross_modal_indexer",
+    "reset_multimodal",
+    "is_multimodal_available",
+    "get_supported_modalities",
 ]
