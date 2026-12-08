@@ -66,6 +66,35 @@ from mnemo.memoria.multimodal import (
     is_multimodal_available,
     get_supported_modalities,
 )
+from mnemo.colaborativo import (
+    Workspace,
+    WorkspaceConfig,
+    MembroWorkspace,
+    Papel,
+    WorkspaceSyncConfig,
+    ClienteSync,
+    ConflitoPendente,
+    SyncHistorico,
+    MudancaSync,
+    SyncRequest,
+    SyncResponse,
+    WorkspaceManager,
+    SyncEngine,
+    ConflictResolver,
+    CRDTManager,
+    get_workspace_manager,
+    get_sync_engine,
+    get_conflict_resolver,
+    get_crdt_manager,
+    reset_colaborativo,
+)
+# temporal imports are lazy to avoid circular imports
+# from mnemo.temporal import (
+#     GitLikeStore,
+#     BranchManager,
+#     TimeTravel,
+#     SemanticDiff,
+# )
 
 __all__ = [
     # modelos
@@ -125,4 +154,30 @@ __all__ = [
     "reset_multimodal",
     "is_multimodal_available",
     "get_supported_modalities",
+    # colaborativo
+    "Workspace",
+    "WorkspaceConfig",
+    "MembroWorkspace",
+    "Papel",
+    "WorkspaceSyncConfig",
+    "ClienteSync",
+    "ConflitoPendente",
+    "SyncHistorico",
+    "MudancaSync",
+    "SyncRequest",
+    "SyncResponse",
+    "WorkspaceManager",
+    "SyncEngine",
+    "ConflictResolver",
+    "CRDTManager",
+    "get_workspace_manager",
+    "get_sync_engine",
+    "get_conflict_resolver",
+    "get_crdt_manager",
+    "reset_colaborativo",
+    # temporal exports available via mnemo.temporal import
+    # "GitLikeStore",
+    # "BranchManager",
+    # "TimeTravel",
+    # "SemanticDiff",
 ]
