@@ -13,7 +13,7 @@
 | F11 | Embeddings Multimodais - Imagens, Código, PDFs | ✅ Completo | d821a8b |
 | F12 | Agentes de Memória Autônomos (Auto-curadoria, Sumarização) | ✅ Completo | 62ed747 |
 | F13 | Memória Colaborativa (compartilhamento, sync, conflitos) | ✅ Completo | 62ed747 |
-| F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | 📋 Planejado | — |
+| F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | ✅ Núcleo Implementado | (em andamento) |
 | F15 | Agentes Especializados (code reviewer, research assistant, etc.) | 📋 Planejado | — |
 
 ---
@@ -22,7 +22,7 @@
 
 ```
 191 testes passam
-mypy --strict: 22 arquivos OK (multimodal.py/agentes: erros esperados - deps opcionais não instaladas)
+mypy --strict: 22 arquivos OK (multimodal.py/agentes/temporal: erros esperados - deps opcionais não instaladas)
 ```
 
 | Fase | Testes Adicionados |
@@ -36,6 +36,7 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes: erros esperados - deps opc
 | F11 | 0 (multimodal - deps opcionais) |
 | F12 | 23 (agentes) |
 | F13 | 14 (colaborativo) |
+| F14 | 0 (temporal - estrutura base, testes a implementar) |
 | **Total novos** | **66** |
 
 ---

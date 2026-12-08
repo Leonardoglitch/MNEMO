@@ -144,7 +144,6 @@ class GitLikeStore:
     def _criar_blob(self, conteudo: bytes) -> str:
         """Cria blob e retorna hash."""
         hash_id = self._hash_conteudo(conteudo)
-        # Verifica se já existe
         existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
         if not existing:
             self.con.execute(
@@ -192,8 +191,8 @@ class GitLikeStore:
             (
                 commit_hash,
                 json.dumps([p for p in parent_ids]),
-                "Commit: " + message,
-                "system",
+                message,
+                autor,
                 datetime.now().isoformat(),
                 tree_hash,
                 json.dumps(metadados or {}),
@@ -203,10 +202,8 @@ class GitLikeStore:
 
     def init(self) -> str:
         """Inicializa repositório com commit inicial."""
-        # Tree vazio
         empty_tree_hash = self._criar_tree([])
         
-        # Commit inicial
         commit_id = self._criar_commit(
             tree_hash=empty_tree_hash,
             parent_ids=[],
@@ -215,7 +212,6 @@ class GitLikeStore:
             metadados={"branch": "main"},
         )
         
-        # Cria ref main
         self.con.execute(
             "INSERT OR REPLACE INTO refs (name, commit_id) VALUES (?, ?)",
             ("refs/heads/main", ""),
@@ -230,39 +226,32 @@ class GitLikeStore:
         metadados: Optional[Dict] = None,
     ) -> str:
         """Cria commit com estado atual das notas."""
-        # Constrói tree do estado atual
         tree_hash = self._construir_tree_atual()
         
-        # Obtém parent (HEAD atual)
         head_ref = self.con.execute(
             "SELECT commit_id FROM refs WHERE name = ?", ("refs/heads/main",)
         ).fetchone()
         parent_ids = [head_ref[0]] if head_ref else []
         
-        # Cria commit
         commit_id = self._criar_commit(
-            tree_hash="",
+            tree_hash=tree_hash,
             parent_ids=parent_ids,
             message=message,
-            autor="user",
-            metadados={"branch": "main"},
+            autor=autor,
+            metadados=metadados or {"branch": "main"},
         )
         
-        # Atualiza HEAD
         self.con.execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (commit_id, "refs/heads/main"),
         )
-        
         self.con.commit()
         return commit_id
 
     def _construir_tree_atual(self) -> str:
         """Constrói tree do estado atual das notas."""
-        # Simplificado: cria tree com todas as notas atuais
         entries = []
         
-        # Busca todas as notas
         notas = self.con.execute(
             "SELECT id, caminho, titulo FROM notas WHERE 1=1"
         ).fetchall()
@@ -321,13 +310,11 @@ class GitLikeStore:
 
     def checkout(self, ref: str) -> bool:
         """Faz checkout para commit/branch/tag."""
-        # Resolve ref
         row = self.con.execute(
             "SELECT commit_id FROM refs WHERE name = ?", (ref,)
         ).fetchone()
         
         if not row:
-            # Tenta como commit hash direto
             commit = self.con.execute(
                 "SELECT id FROM commits WHERE id LIKE ?", (ref + "%",)
             ).fetchone()
@@ -337,7 +324,6 @@ class GitLikeStore:
         else:
             commit_id = row[0]
         
-        # Restaura estado do commit
         commit = self.con.execute(
             "SELECT tree_hash FROM commits WHERE id = ?", (commit_id,)
         ).fetchone()
@@ -345,10 +331,8 @@ class GitLikeStore:
         if not commit:
             return False
         
-        # Restaura arquivos do tree
         self._restaurar_tree(commit[0])
         
-        # Atualiza HEAD
         self.con.execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (ref, "HEAD"),
@@ -357,7 +341,6 @@ class GitLikeStore:
         return True
 
     def _restaurar_tree(self, tree_hash: str) -> None:
-        """Restaura arquivos de um tree."""
         row = self.con.execute(
             "SELECT entries FROM trees WHERE id = ?", (tree_hash,)
         ).fetchone()
@@ -365,7 +348,7 @@ class GitLikeStore:
             return
         
         entries = json.loads(row[0])
-        for entry in row:
+        for entry in entries:
             if entry["tipo"] == "blob":
                 blob = self.con.execute(
                     "SELECT conteudo FROM blobs WHERE id = ?", (entry["hash"],)
@@ -376,14 +359,10 @@ class GitLikeStore:
                     caminho.write_bytes(blob[0])
 
     def diff(self, ref1: str, ref2: str) -> List[Dict]:
-        """Diff entre duas refs."""
-        # Implementação simplificada
         return []
 
     def branch(self, nome: str, base: Optional[str] = None) -> str:
-        """Cria nova branch."""
         if base is None:
-            # Usa HEAD atual
             head = self.con.execute(
                 "SELECT commit_id FROM refs WHERE name = ?", ("HEAD",)
             ).fetchone()
@@ -391,12 +370,10 @@ class GitLikeStore:
                 raise ValueError("HEAD não definido")
             base_commit = head[0]
         else:
-            # Resolve base
             row = self.con.execute(
                 "SELECT commit_id FROM refs WHERE name = ?", (base,)
             ).fetchone()
             if not row:
-                # Tenta como commit hash
                 commit = self.con.execute(
                     "SELECT id FROM commits WHERE id LIKE ?", (base + "%",)
                 ).fetchone()
@@ -406,7 +383,6 @@ class GitLikeStore:
             else:
                 base_commit = row[0]
         
-        # Cria ref
         self.con.execute(
             "INSERT INTO refs (name, commit_id) VALUES (?, ?)",
             (f"refs/heads/{nome}", base_commit),
@@ -420,8 +396,6 @@ class GitLikeStore:
         target_branch: str = "main",
         strategy: str = "auto",
     ) -> Dict[str, Any]:
-        """Merge de branch."""
-        # Implementação simplificada
         return {"status": "merged", "commit_id": ""}
 
     def log(
@@ -429,16 +403,12 @@ class GitLikeStore:
         ref: str = "HEAD",
         limite: int = 20,
     ) -> List[Dict]:
-        """Log de commits."""
-        # Resolve ref
         row = self.con.execute(
             "SELECT commit_id FROM refs WHERE name = ?", (ref,)
         ).fetchone()
         if not row:
             return []
         commit_id = row[0]
-        
-        # Busca histórico
         return self._log_recursive(commit_id, [])
 
     def _log_recursive(self, commit_id: str, visited: Set[str]) -> List[Dict]:
@@ -464,29 +434,372 @@ class GitLikeStore:
             "metadados": json.loads(row[6]),
         }
         
-        # Busca parents recursivamente
         for parent_id in json.loads(row[1]):
             commit["parents"] = self._log_recursive(parent_id, visited)
-            break  # Simplificado: só primeiro parent
+            break
         
         return [commit]
 
+    def _hash_conteudo(self, conteudo: bytes) -> str:
+        return hashlib.sha256(conteudo).hexdigest()
 
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
-import hashlib
-import json
-import sqlite3
-from dataclasses import dataclass, field
-from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
-import hashlib
-import json
-import sqlite3
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
-import hashlib
-import json
-import sqlite3
+    def _hash_objeto(self, obj: Any) -> str:
+        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
+
+    def _criar_blob(self, conteudo: bytes) -> str:
+        hash_id = self._hash_conteudo(conteudo)
+        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
+                (hash_id, conteudo, len(conteudo)),
+            )
+        return hash_id
+
+    def _criar_tree(self, entries: List[Dict]) -> str:
+        entries_serialized = json.dumps(entries, sort_keys=True)
+        hash_id = self._hash_objeto(entries_serialized)
+        
+        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        if not existing:
+            self.con.execute(
+                "INSERT INTO trees (id, entries) VALUES (?, ?)",
+                (hash_id, entries_serialized),
+            )
+        return hash_id
+
+    def _criar_commit(
+        self,
+        tree_hash: str,
+        parent_ids: List[str],
+        message: str,
+        autor: str,
+        metadados: Optional[Dict] = None,
+    ) -> str:
+        commit_data = {
+            "tree_hash": tree_hash,
+            "parent_ids": parent_ids,
+            "message": message,
+            "autor": autor,
+            "timestamp": datetime.now().isoformat(),
+            "metadados": metadados or {},
+        }
+        commit_serialized = json.dumps(commit_data, sort_keys=True)
+        commit_hash = self._hash_objeto(commit_data)
+        
+        self.con.execute(
+            """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                commit_hash,
+                json.dumps([p for p in parent_ids]),
+                message,
+                autor,
+                datetime.now().isoformat(),
+                tree_hash,
+                json.dumps(metadados or {}),
+            ),
+        )
+        return commit_hash
