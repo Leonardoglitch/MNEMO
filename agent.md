@@ -61,6 +61,59 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 **Nota:** Erros mypy em `multimodal.py`, `agentes/`, `colaborativo/`, `temporal/` são esperados - dependem de dependências opcionais (torch, transformers, fitz, pdfplumber, PIL, pytesseract, torch.nn, y-py, automerge, tree-sitter) não instaladas no ambiente de teste. O core (22 outros arquivos) passa mypy --strict com 0 erros.
 
+---
+
+## Resolver erros mypy em módulos opcionais
+
+### Para `y-py` e `automerge` (requerem Rust/Visual Studio Build Tools):
+
+```bash
+# Opção 1: Instalar Visual Studio Build Tools (Windows)
+# Baixe em: https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022
+# Selecione: "Desenvolvimento para desktop com C++"
+
+# Opção 2: Usar wheels pré-compilados (se disponíveis)
+pip install --only-binary :all: y-py automerge
+
+# Opção 3: Ignorar estes módulos no mypy (recomendado para dev)
+```
+
+### Configurar `mypy.ini` / `pyproject.toml` para ignorar módulos problemáticos:
+
+```toml
+# pyproject.toml
+[tool.mypy]
+# ... suas configurações existentes ...
+
+[[tool.mypy.overrides]]
+module = [
+    "mnemo.colaborativo.*",
+    "mnemo.memoria.multimodal",
+]
+ignore_missing_imports = true
+# Ou desabilitar verificação estrita nestes módulos:
+# strict_optional = false
+# warn_return_any = false
+```
+
+### Para dependências ML opcionais (já instaladas - só warnings):
+
+```bash
+# O warning do fitz/pymupdf é apenas deprecation, não erro:
+# FutureWarning: The `fitz` API is deprecated... Use `import pymupdf` instead
+# Corrigir no código: trocar `import fitz` por `import pymupdf as fitz`
+```
+
+### Resumo prático:
+
+| Módulo | Solução |
+|--------|---------|
+| `colaborativo` (y-py, automerge) | Adicionar override no mypy ou instalar VS Build Tools |
+| `multimodal` (torch, transformers) | Já instalado - só warnings de deprecation do `fitz` |
+| **Core (22 arquivos)** | ✅ Passa `mypy --strict` com 0 erros |
+
+**Recomendação:** Adicione o override no `pyproject.toml` para os módulos opcionais e foque no core que já está 100% tipado.
+
 ### F14 Status: Completo ✅ (Núcleo + API + CLI)
 
 | Componente | Status | Testes |
