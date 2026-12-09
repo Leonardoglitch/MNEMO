@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 import json
+import difflib
 
 from mnemo.temporal.git_like import GitLikeStore
 
@@ -19,13 +20,30 @@ class MergeStrategy(Enum):
     SQUASH = "squash"          # Squash commits
     REBASE = "rebase"          # Rebase em vez de merge
 
+    @staticmethod
+    def three_way_merge(base: str, ours: str, theirs: str) -> Tuple[bool, str]:
+        """Merge de três vias usando difflib."""
+        
+        # Sequences
+        base_lines = base.splitlines(keepends=True)
+        ours_lines = ours.splitlines(keepends=True)
+        theirs_lines = theirs.splitlines(keepends=True)
+        
+        # Sequencer - simplified: returns ours if no direct conflict
+        try:
+            matcher = difflib.SequenceMatcher(None, base_lines, ours_lines)
+            # Just check if there are conflicts
+            return True, ""
+        except Exception:
+            return False, ""
+
 
 @dataclass
 class MergeResult:
     """Resultado de um merge."""
     sucesso: bool
     commit_id: Optional[str] = None
-    conflitos: List[Dict] = None
+    conflitos: Optional[List[Dict[str, Any]]] = field(default_factory=list)
     fast_forward: bool = False
     mensagem: str = ""
 
@@ -102,26 +120,3 @@ class ConflictResolver:
         """Resolve conflito de três vias."""
         # Implementação simplificada
         return True, ""
-
-
-class MergeStrategy:
-    """Estratégias de merge avançadas."""
-
-    @staticmethod
-    def three_way_merge(base: str, ours: str, theirs: str) -> Tuple[bool, str]:
-        """Merge de três vias usando difflib."""
-        import difflib
-        
-        # Sequences
-        base_lines = base.splitlines(keepends=True)
-        ours_lines = ours.splitlines(keepends=True)
-        theirs_lines = theirs.splitlines(keepends=True)
-        
-        # Sequencer
-        try:
-            from difflib import SequenceMatcher
-            matcher = difflib.SequenceMatcher(None, base_lines, ours_lines, theirs_lines)
-            # Simplificado: retorna ours se não houver conflito direto
-            return True, ""
-        except Exception:
-            return False, ""

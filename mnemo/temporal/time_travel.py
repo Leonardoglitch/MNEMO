@@ -33,14 +33,10 @@ class TimeTravel:
         sucesso = self.store.checkout(ref)
         if sucesso:
             self._atualizar_estado(ref)
-        return True
+        return sucesso
 
     def checkout_commit(self, commit_hash: str) -> bool:
         """Checkout direto para commit (detached HEAD)."""
-        return self.checkout_commit(commit_hash)
-
-    def checkout_commit(self, commit_hash: str) -> bool:
-        """Checkout para commit específico (detached HEAD)."""
         # Verifica se commit existe
         row = self.store.con.execute(
             "SELECT id FROM commits WHERE id LIKE ?", (f"{commit_hash}%",)
@@ -55,7 +51,7 @@ class TimeTravel:
         if sucesso:
             self._atualizar_estado(commit_hash, modo="detached")
         
-        return True
+        return sucesso
 
     def restore_file(
         self,
@@ -109,7 +105,7 @@ class TimeTravel:
         self,
         arquivo: Optional[str] = None,
         limite: int = 50,
-    ) -> List[Dict]:
+    ) -> List[Dict[str, Any]]:
         """Histórico de commits (ou de arquivo específico)."""
         # Implementação simplificada
         return []
@@ -118,7 +114,7 @@ class TimeTravel:
         self,
         arquivo: str,
         ref: str = "HEAD",
-    ) -> List[Dict]:
+    ) -> List[Dict[str, Any]]:
         """Anotação por linha (git blame)."""
         # Implementação simplificada
         return []
@@ -138,7 +134,7 @@ class TimeTravel:
         ref1: str,
         ref2: str,
         arquivo: Optional[str] = None,
-    ) -> Dict:
+    ) -> Dict[str, Any]:
         """Diff temporal entre duas refs."""
         return {
             "ref1": ref1,
@@ -154,7 +150,7 @@ class TimeTravel:
         """Time-travel para ref."""
         if acao == "checkout":
             sucesso = self.checkout(ref)
-            return {"sucesso": True, "ref": ref}
+            return {"sucesso": sucesso, "ref": ref}
         elif acao == "show":
             return self._show_commit(ref)
         elif acao == "restore":
@@ -174,14 +170,14 @@ class TimeTravel:
             "SELECT commit_id FROM refs WHERE name = ?", (ref,)
         ).fetchone()
         if row:
-            return row[0]
+            return str(row[0])
         
         # Tenta como commit hash
         row = self.store.con.execute(
             "SELECT id FROM commits WHERE id LIKE ?", (f"{ref}%",)
         ).fetchone()
         if row:
-            return row[0]
+            return str(row[0])
         
         return None
 
@@ -190,13 +186,13 @@ class TimeTravel:
         commit_id = self._resolve_ref(ref) or ""
         self.estado_atual = TimeTravelState(
             ref_atual=ref,
-            commit_atual=ref,
+            commit_atual=commit_id,
             timestamp=datetime.now(),
             modo=modo,
         )
         self._historico_navegacao.append(ref)
 
-    def _show_commit(self, ref: str) -> Dict:
+    def _show_commit(self, ref: str) -> Dict[str, Any]:
         """Mostra detalhes de um commit."""
         commit_id = self._resolve_ref(ref)
         if not commit_id:
@@ -219,9 +215,3 @@ class TimeTravel:
             "tree_hash": row[5],
             "metadados": json.loads(row[6]),
         }
-
-
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Set
-import json
