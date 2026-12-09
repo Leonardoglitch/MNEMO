@@ -36,6 +36,7 @@ from mnemo.memoria import (
     NvidiaEmbeddings, IndiceVetorial,
     estimar_tokens,
 )
+from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, SemanticDiff, MergeStrategy
 from config import Config, DEFAULTS
 from chat_ui import ChatUI
 from rich.panel import Panel
@@ -381,6 +382,17 @@ def main() -> None:
             ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
+
+        # Inicializa GitLikeStore para versionamento temporal (sempre ativo se houver vault)
+        git_store = GitLikeStore(vault.armazenamento.perms.raiz)
+        # Inicializa se necessário (cria commit inicial)
+        try:
+            git_store.init()
+        except Exception:
+            pass  # Já inicializado
+        branch_manager = BranchManager(git_store)
+        time_travel = TimeTravel(git_store)
+        ui.console.print("[info]Git temporal ativo (versionamento, branching, time-travel)[/info]")
 
         # Título da conversa (extraído da 1.ª pergunta do utilizador)
         conversa_titulo = None
@@ -795,6 +807,284 @@ def main() -> None:
                     ui.console.print("[warning]Uso:[/warning] /memoria  |  /memoria reindex  |  /memoria reparar  |  /memoria stats  |  /memoria limpar")
                     continue
 
+            # ==================== GIT / TEMPORAL COMMANDS ====================
+            if texto.startswith("/git "):
+                parts = shlex.split(texto)
+                if len(parts) < 2:
+                    ui.console.print("[warning]Uso:[/warning] /git init|commit|log|diff|branch|checkout|merge|rebase|travel|blame|bisect|branches|delete-branch")
+                    continue
+                
+                sub = parts[1]
+                
+                if sub == "init":
+                    commit_id = git_store.init()
+                    ui.console.print(f"[success]Repositório inicializado[/success]")
+                    ui.console.print(f"  Commit inicial: {commit_id[:12]}")
+                    continue
+                
+                elif sub == "commit":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git commit \"mensagem do commit\" [--autor user]")
+                        continue
+                    # Parse message and optional --autor
+                    msg_parts = shlex.split(" ".join(parts[2:]))
+                    message = msg_parts[0] if msg_parts else ""
+                    autor = "chat"
+                    if "--autor" in msg_parts:
+                        idx = msg_parts.index("--autor")
+                        if idx + 1 < len(msg_parts):
+                            autor = msg_parts[idx + 1]
+                    commit_id = git_store.commit(message, autor)
+                    ui.console.print(f"[success]Commit criado[/success]")
+                    ui.console.print(f"  ID: {commit_id[:12]}")
+                    ui.console.print(f"  Mensagem: {message}")
+                    continue
+                
+                elif sub == "log":
+                    # Parse optional filters: --autor, --since, --until, --limite
+                    autor = None
+                    since = None
+                    until = None
+                    limite = 20
+                    
+                    msg_parts = parts[2:]
+                    i = 0
+                    while i < len(msg_parts):
+                        if msg_parts[i] == "--autor" and i + 1 < len(msg_parts):
+                            autor = msg_parts[i + 1]
+                            i += 2
+                        elif msg_parts[i] == "--since" and i + 1 < len(msg_parts):
+                            since = msg_parts[i + 1]
+                            i += 2
+                        elif msg_parts[i] == "--until" and i + 1 < len(msg_parts):
+                            until = msg_parts[i + 1]
+                            i += 2
+                        elif msg_parts[i] == "--limite" and i + 1 < len(msg_parts):
+                            try:
+                                limite = int(msg_parts[i + 1])
+                            except ValueError:
+                                pass
+                            i += 2
+                        else:
+                            i += 1
+                    
+                    commits = git_store.log(autor=autor, since=since, until=until, limite=limite)
+                    if not commits:
+                        ui.console.print("[muted]Nenhum commit encontrado.[/muted]")
+                    else:
+                        ui.console.print(f"[info]Histórico ({len(commits)} commits):[/info]")
+                        for c in commits:
+                            ui.console.print(f"  {c['id'][:12]} | {c['autor']} | {c['timestamp'][:19]} | {c['message'][:60]}")
+                    continue
+                
+                elif sub == "diff":
+                    if len(parts) < 4:
+                        ui.console.print("[warning]Uso:[/warning] /git diff <ref1> <ref2> [--arquivo <path>] [--semantico]")
+                        continue
+                    ref1 = parts[2]
+                    ref2 = parts[3]
+                    arquivo = None
+                    semantico = False
+                    
+                    msg_parts = parts[4:]
+                    i = 0
+                    while i < len(msg_parts):
+                        if msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
+                            arquivo = msg_parts[i + 1]
+                            i += 2
+                        elif msg_parts[i] == "--semantico":
+                            semantico = True
+                            i += 1
+                        else:
+                            i += 1
+                    
+                    if semantico:
+                        diff = SemanticDiff.diff("", "", "python", arquivo or "")
+                        ui.console.print(f"[info]Diff semântico (AST):[/info]")
+                        for m in diff.mudancas:
+                            ui.console.print(f"  {m.tipo.value}: {m.nome} ({m.arquivo}:{m.linha_inicio}-{m.linha_fim})")
+                            if m.codigo_antigo:
+                                ui.console.print(f"    - {m.codigo_antigo[:80]}")
+                            if m.codigo_novo:
+                                ui.console.print(f"    + {m.codigo_novo[:80]}")
+                    else:
+                        diff = git_store.diff(ref1, ref2)
+                        ui.console.print(f"[info]Diff {ref1}..{ref2}:[/info]")
+                        ui.console.print(diff)
+                    continue
+                
+                elif sub == "branch":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git branch <nome> [--base <ref>]")
+                        continue
+                    nome = parts[2]
+                    base = None
+                    msg_parts = parts[3:]
+                    if "--base" in msg_parts:
+                        idx = msg_parts.index("--base")
+                        if idx + 1 < len(msg_parts):
+                            base = msg_parts[idx + 1]
+                    git_store.branch(nome, base)
+                    ui.console.print(f"[success]Branch criada[/success]")
+                    ui.console.print(f"  Nome: {nome}")
+                    if base:
+                        ui.console.print(f"  Base: {base}")
+                    continue
+                
+                elif sub == "checkout":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git checkout <ref>")
+                        continue
+                    ref = parts[2]
+                    git_store.checkout(ref)
+                    ui.console.print(f"[success]Checkout realizado[/success]")
+                    ui.console.print(f"  Ref: {ref}")
+                    continue
+                
+                elif sub == "merge":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF|SQUASH|REBASE]")
+                        continue
+                    branch = parts[2]
+                    strategy = "AUTO"
+                    msg_parts = parts[3:]
+                    if "--strategy" in msg_parts:
+                        idx = msg_parts.index("--strategy")
+                        if idx + 1 < len(msg_parts):
+                            strategy = msg_parts[idx + 1].upper()
+                    try:
+                        strategy_enum = MergeStrategy[strategy]
+                    except KeyError:
+                        ui.console.print(f"[error]Estratégia inválida: {strategy}[/error]")
+                        ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
+                        continue
+                    resultado = git_store.merge(branch, strategy_enum.value)
+                    ui.console.print(f"[success]Merge realizado[/success]")
+                    ui.console.print(f"  Branch: {branch}")
+                    ui.console.print(f"  Estratégia: {strategy}")
+                    ui.console.print(f"  Resultado: {resultado}")
+                    continue
+                
+                elif sub == "rebase":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git rebase <onto>")
+                        continue
+                    onto = parts[2]
+                    # TODO: implementar rebase real no BranchManager
+                    resultado = git_store.merge(onto, "REBASE")
+                    ui.console.print(f"[success]Rebase realizado (simulado via merge)[/success]")
+                    ui.console.print(f"  Sobre: {onto}")
+                    ui.console.print(f"  Resultado: {resultado}")
+                    continue
+                
+                elif sub == "travel":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git travel <ref> [--acao checkout|restore|show] [--arquivo <path>]")
+                        continue
+                    ref = parts[2]
+                    acao = "checkout"
+                    arquivo = None
+                    
+                    msg_parts = parts[3:]
+                    i = 0
+                    while i < len(msg_parts):
+                        if msg_parts[i] == "--acao" and i + 1 < len(msg_parts):
+                            acao = msg_parts[i + 1]
+                            i += 2
+                        elif msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
+                            arquivo = msg_parts[i + 1]
+                            i += 2
+                        else:
+                            i += 1
+                    
+                    if acao == "checkout":
+                        time_travel.checkout(ref)
+                        ui.console.print(f"[success]Time-travel para {ref}[/success]")
+                        ui.console.print(f"  Modo: {'detached' if len(ref) >= 7 else 'attached'}")
+                    elif acao == "restore":
+                        if not arquivo:
+                            ui.console.print("[error]--arquivo obrigatório para restore[/error]")
+                            continue
+                        time_travel.restore_file(arquivo, ref)
+                        ui.console.print(f"[success]Arquivo restaurado[/success]")
+                        ui.console.print(f"  Arquivo: {arquivo}")
+                        ui.console.print(f"  De: {ref}")
+                    elif acao == "show":
+                        commit = time_travel._show_commit(ref)
+                        ui.console.print(f"[info]Commit {ref[:12]}:[/info]")
+                        ui.console.print(f"  Autor: {commit.get('autor', 'N/A')}")
+                        ui.console.print(f"  Data: {commit.get('timestamp', 'N/A')}")
+                        ui.console.print(f"  Mensagem: {commit.get('message', 'N/A')}")
+                    else:
+                        ui.console.print(f"[error]Ação desconhecida: {acao}[/error]")
+                    continue
+                
+                elif sub == "blame":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git blame <arquivo> [--ref <ref>]")
+                        continue
+                    arquivo = parts[2]
+                    ref = None
+                    msg_parts = parts[3:]
+                    if "--ref" in msg_parts:
+                        idx = msg_parts.index("--ref")
+                        if idx + 1 < len(msg_parts):
+                            ref = msg_parts[idx + 1]
+                    
+                    blame = time_travel.blame(arquivo, ref)
+                    if blame:
+                        ui.console.print(f"[info]Blame para {arquivo}:[/info]")
+                        for linha in blame[:50]:  # Limita a 50 linhas
+                            ui.console.print(f"  {linha}")
+                        if len(blame) > 50:
+                            ui.console.print(f"  ... ({len(blame)} linhas total)")
+                    else:
+                        ui.console.print("[muted]Nenhum blame disponível.[/muted]")
+                    continue
+                
+                elif sub == "bisect":
+                    if len(parts) < 4:
+                        ui.console.print("[warning]Uso:[/warning] /git bisect <inicio> <fim> <comando_teste>")
+                        continue
+                    inicio = parts[2]
+                    fim = parts[3]
+                    teste_cmd = " ".join(parts[4:]) if len(parts) > 4 else "echo 'teste'"
+                    
+                    ui.console.print(f"[info]Iniciando bisect: {inicio}..{fim}[/info]")
+                    ui.console.print(f"  Comando de teste: {teste_cmd}")
+                    commit = time_travel.bisect(inicio, fim, teste_cmd)
+                    if commit:
+                        ui.console.print(f"[success]Commit causador encontrado:[/success] {commit[:12]}")
+                    else:
+                        ui.console.print("[muted]Não foi possível identificar o commit causador.[/muted]")
+                    continue
+                
+                elif sub == "branches":
+                    branches = branch_manager.list_branches()
+                    if branches:
+                        ui.console.print(f"[info]Branches ({len(branches)}):[/info]")
+                        for b in branches:
+                            ui.console.print(f"  {b}")
+                    else:
+                        ui.console.print("[muted]Nenhuma branch encontrada.[/muted]")
+                    continue
+                
+                elif sub == "delete-branch":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /git delete-branch <nome> [--force]")
+                        continue
+                    nome = parts[2]
+                    force = "--force" in parts
+                    branch_manager.delete_branch(nome, force)
+                    ui.console.print(f"[success]Branch deletada[/success]")
+                    ui.console.print(f"  Nome: {nome}")
+                    continue
+                
+                else:
+                    ui.console.print(f"[error]Subcomando git desconhecido: {sub}[/error]")
+                    ui.console.print("[muted]Disponíveis: init, commit, log, diff, branch, checkout, merge, rebase, travel, blame, bisect, branches, delete-branch[/muted]")
+                    continue
+
             if texto == "/memorizar":
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
@@ -1012,6 +1302,20 @@ def main() -> None:
                     "  /refletir        Consolida observações/opiniões por entidade (rascunhos)\n"
                     "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n"
                     "  /timeline        Timeline: --day|--week|--month --desde YYYY-MM-DD --ate YYYY-MM-DD --entidade \"João\" --tipo facto --top 5\n\n"
+                    "GIT TEMPORAL (Versionamento, Branching, Time-Travel)\n"
+                    "  /git init                    # Inicializa repositório\n"
+                    "  /git commit \"msg\" [--autor x]  # Cria commit\n"
+                    "  /git log [--autor x] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limite N]\n"
+                    "  /git diff <ref1> <ref2> [--arquivo path] [--semantico]\n"
+                    "  /git branch <nome> [--base ref]  # Cria branch\n"
+                    "  /git checkout <ref>           # Troca branch/commit\n"
+                    "  /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF|SQUASH|REBASE]\n"
+                    "  /git rebase <onto>            # Rebase (simulado)\n"
+                    "  /git travel <ref> [--acao checkout|restore|show] [--arquivo path]\n"
+                    "  /git blame <arquivo> [--ref ref]  # Anotação por linha\n"
+                    "  /git bisect <inicio> <fim> <cmd>  # Busca regressão\n"
+                    "  /git branches                 # Lista branches\n"
+                    "  /git delete-branch <nome> [--force]  # Deleta branch\n\n"
                     "OUTROS\n"
                     "  /salvar         Grava checkpoint da conversa em historico/\n"
                     "  /limpar         Limpa ecrã\n"

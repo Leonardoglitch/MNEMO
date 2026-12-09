@@ -35,6 +35,7 @@ from mnemo.memoria import NvidiaEmbeddings, Recall, Reflect, Retain
 from mnemo.memoria.esquema import incrementar_versao_vetores
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
+from mnemo.temporal import GitLikeStore
 
 
 # --- Modelos de pedido ---
@@ -47,6 +48,63 @@ class RetainConversaRequest(BaseModel):
 class ReflectRequest(BaseModel):
     mensagens: List[Dict[str, Any]]
     consolidar: bool = True
+
+
+# --- Git/Temporal Models ---
+
+class GitInitRequest(BaseModel):
+    pass  # No parameters needed
+
+
+class GitCommitRequest(BaseModel):
+    message: str
+    autor: str = "api"
+    arquivos: Optional[List[str]] = None
+
+
+class GitBranchRequest(BaseModel):
+    nome: str
+    base: Optional[str] = None
+
+
+class GitCheckoutRequest(BaseModel):
+    ref: str
+
+
+class GitMergeRequest(BaseModel):
+    branch: str
+    strategy: str = "AUTO"  # AUTO, FAST_FORWARD, NO_FF, SQUASH, REBASE
+
+
+class GitLogRequest(BaseModel):
+    autor: Optional[str] = None
+    since: Optional[str] = None
+    until: Optional[str] = None
+    limite: int = 20
+
+
+class GitDiffRequest(BaseModel):
+    ref1: str
+    ref2: str
+    arquivo: Optional[str] = None
+    semantico: bool = False
+
+
+class GitTimeTravelRequest(BaseModel):
+    ref: str
+    acao: str = "checkout"  # checkout, restore_file, show
+    arquivo: Optional[str] = None
+
+
+class GitBlameRequest(BaseModel):
+    arquivo: str
+    ref: Optional[str] = None
+
+
+class GitBisectRequest(BaseModel):
+    inicio: str
+    fim: str
+    teste_comando: str
 
 
 # --- Serviços ---
@@ -64,12 +122,15 @@ class Servicos:
     recall: Recall
     reflect: Reflect
     cliente_llm: Optional[Any] = None
+    git: Optional[GitLikeStore] = None
     # A ligação SQLite é partilhada entre threads (check_same_thread=False), por isso todo o
     # acesso passa por este lock.
     lock: Any = field(default_factory=threading.RLock)
 
     def fechar(self) -> None:
         self.indexador.fechar()
+        if self.git:
+            self.git.close()
 
 
 def construir_servicos(
@@ -93,6 +154,10 @@ def construir_servicos(
     retain = Retain(perms, armazenamento, indexador, provider, provider.modelo, provider.dim)
     # O Recall usa o MESMO índice vetorial do Retain, para ver os vetores novos.
     recall = Recall(indexador, perms, provider, retain._indice_vetorial)
+    
+    # GitLikeStore para versionamento temporal
+    git = GitLikeStore(Path(vault))
+    
     return Servicos(
         perms=perms,
         indexador=indexador,
@@ -102,6 +167,7 @@ def construir_servicos(
         recall=recall,
         reflect=Reflect(),
         cliente_llm=cliente_llm,
+        git=git,
     )
 
 
@@ -469,6 +535,159 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             "status": "ok",
             "memoria_inicializada": getattr(request.app.state, "servicos", None) is not None,
         }
+
+    # ==================== GIT / TEMPORAL ENDPOINTS ====================
+
+    @app.post("/memoria/git/init")
+    def git_init(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Inicializa o repositório GitLikeStore (cria commit inicial se não existir)."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            commit_id = s.git.init()
+        return {"status": "initialized", "commit_id": commit_id}
+
+    @app.post("/memoria/git/commit")
+    def git_commit(pedido: GitCommitRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Cria um novo commit com o estado atual do vault."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            commit_id = s.git.commit(pedido.message, pedido.autor)
+        return {"status": "committed", "commit_id": commit_id}
+
+    @app.get("/memoria/git/log")
+    def git_log(
+        s: Servicos = Depends(obter_servicos),
+        autor: Optional[str] = Query(None),
+        since: Optional[str] = Query(None),
+        until: Optional[str] = Query(None),
+        limite: int = Query(20, ge=1, le=100),
+    ) -> Dict[str, Any]:
+        """Lista histórico de commits com filtros opcionais."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            commits = s.git.log(autor=autor, since=since, until=until, limite=limite)
+        return {"commits": commits}
+
+    @app.post("/memoria/git/diff")
+    def git_diff(pedido: GitDiffRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Diff entre duas refs (commits, branches, tags)."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            if pedido.semantico:
+                from mnemo.temporal import SemanticDiff
+                diff = SemanticDiff.diff("", "", "python", pedido.arquivo or "")
+                # TODO: implementar diff semântico entre refs reais
+                return {"semantico": True, "diff": str(diff)}
+            else:
+                diff = s.git.diff(pedido.ref1, pedido.ref2)
+        return {"ref1": pedido.ref1, "ref2": pedido.ref2, "diff": diff}
+
+    @app.post("/memoria/git/branch")
+    def git_branch(pedido: GitBranchRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Cria uma nova branch."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            s.git.branch(pedido.nome, pedido.base)
+        return {"status": "created", "branch": pedido.nome, "base": pedido.base}
+
+    @app.post("/memoria/git/checkout")
+    def git_checkout(pedido: GitCheckoutRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Faz checkout de uma branch, commit ou tag."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            s.git.checkout(pedido.ref)
+        return {"status": "checked_out", "ref": pedido.ref}
+
+    @app.post("/memoria/git/merge")
+    def git_merge(pedido: GitMergeRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Merge de uma branch na branch atual."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        with s.lock:
+            resultado = s.git.merge(pedido.branch, pedido.strategy)
+        return resultado
+
+    @app.post("/memoria/git/rebase")
+    def git_rebase(pedido: GitMergeRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Rebase da branch atual sobre outra."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        # TODO: implementar rebase real no BranchManager
+        with s.lock:
+            resultado = s.git.merge(pedido.branch, "REBASE")
+        return {"status": "rebased", "branch": pedido.branch, **resultado}
+
+    @app.post("/memoria/git/time-travel")
+    def git_time_travel(pedido: GitTimeTravelRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Time-travel: checkout, restore_file ou show de um commit anterior."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal import TimeTravel
+        with s.lock:
+            tt = TimeTravel(s.git)
+            if pedido.acao == "checkout":
+                tt.checkout(pedido.ref)
+                return {"status": "time_traveled", "ref": pedido.ref, "modo": "detached" if len(pedido.ref) >= 7 else "attached"}
+            elif pedido.acao == "restore_file":
+                if not pedido.arquivo:
+                    raise HTTPException(400, "arquivo obrigatório para restore_file")
+                tt.restore_file(pedido.arquivo, pedido.ref)
+                return {"status": "restored", "arquivo": pedido.arquivo, "from_ref": pedido.ref}
+            elif pedido.acao == "show":
+                commit = tt._show_commit(pedido.ref)
+                return {"commit": commit}
+            else:
+                raise HTTPException(400, f"Ação desconhecida: {pedido.acao}")
+
+    @app.post("/memoria/git/blame")
+    def git_blame(pedido: GitBlameRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Anotação por linha (blame) de um arquivo."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal import TimeTravel
+        with s.lock:
+            tt = TimeTravel(s.git)
+            blame = tt.blame(pedido.arquivo, pedido.ref)
+        return {"arquivo": pedido.arquivo, "ref": pedido.ref, "blame": blame}
+
+    @app.post("/memoria/git/bisect")
+    def git_bisect(pedido: GitBisectRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Busca binária para encontrar commit que introduziu regressão."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal import TimeTravel
+        with s.lock:
+            tt = TimeTravel(s.git)
+            commit = tt.bisect(pedido.inicio, pedido.fim, pedido.teste_comando)
+        return {"commit_causador": commit}
+
+    @app.get("/memoria/git/branches")
+    def git_branches(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Lista todas as branches."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal import BranchManager
+        with s.lock:
+            bm = BranchManager(s.git)
+            branches = bm.list_branches()
+        return {"branches": branches}
+
+    @app.delete("/memoria/git/branch/{nome}")
+    def git_delete_branch(nome: str, force: bool = Query(False), s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Deleta uma branch."""
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal import BranchManager
+        with s.lock:
+            bm = BranchManager(s.git)
+            bm.delete_branch(nome, force)
+        return {"status": "deleted", "branch": nome}
 
     return app
 

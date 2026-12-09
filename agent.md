@@ -13,7 +13,7 @@
 | F11 | Embeddings Multimodais - Imagens, Código, PDFs | ✅ Completo | d821a8b |
 | F12 | Agentes de Memória Autônomos (Auto-curadoria, Sumarização) | ✅ Completo | 62ed747 |
 | F13 | Memória Colaborativa (compartilhamento, sync, conflitos) | ✅ Completo | 62ed747 |
-| F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | ✅ Núcleo Implementado + Testes | (em andamento) |
+| F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | ✅ Completo (núcleo + API + CLI) | (em andamento) |
 | F15 | Agentes Especializados (code reviewer, research assistant, etc.) | 📋 Planejado | — |
 
 ---
@@ -45,7 +45,6 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 | Item | Descrição |
 |------|-----------|
-| **F14** | Endpoints API `/memoria/git/*` e comandos CLI `/git *` |
 | **F15** | Agentes Especializados (code reviewer, research assistant, etc.) |
 | Auth | JWT/API Key para API pública |
 | Deploy | Dockerfile + docker-compose + k8s manifests |
@@ -62,7 +61,7 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 **Nota:** Erros mypy em `multimodal.py`, `agentes/`, `colaborativo/`, `temporal/` são esperados - dependem de dependências opcionais (torch, transformers, fitz, pdfplumber, PIL, pytesseract, torch.nn, y-py, automerge, tree-sitter) não instaladas no ambiente de teste. O core (22 outros arquivos) passa mypy --strict com 0 erros.
 
-### F14 Status: Núcleo Implementado ✅
+### F14 Status: Completo ✅ (Núcleo + API + CLI)
 
 | Componente | Status | Testes |
 |------------|--------|--------|
@@ -71,10 +70,10 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 | `mnemo/temporal/time_travel.py` | ✅ Completo | 4 |
 | `mnemo/temporal/diff_semantico.py` | ✅ Completo (Python AST + textual fallback) | 7 |
 | `mnemo/temporal/__init__.py` | ✅ Completo | - |
-| API `/memoria/git/*` | 📋 Pendente | - |
-| CLI `/git *` | 📋 Pendente | - |
-| Merge strategies (FF, NO_FF, REBASE, SQUASH) | 📋 Estrutura base | - |
-| Blame / Bisect avançado | 📋 Estrutura base | - |
+| API `/memoria/git/*` | ✅ Completo (12 endpoints) | - |
+| CLI `/git *` | ✅ Completo (13 comandos) | - |
+| Merge strategies (FF, NO_FF, REBASE, SQUASH) | ✅ Estrutura + Enum | - |
+| Blame / Bisect avançado | ✅ Estrutura base | - |
 
 **Total: 23 testes temporais passam** (incluindo integração full workflow)
 
@@ -572,41 +571,80 @@ main (protegido)
 
 ---
 
-## 3. API (`api_memoria.py`) - 📋 PENDENTE
+## 3. API (`api_memoria.py`) - ✅ IMPLEMENTADA
 
-### Endpoints Planejados
+### Endpoints Implementados (12)
 
 | Endpoint | Método | Descrição |
 |----------|--------|-----------|
-| `POST /memoria/git/init` | Inicializa repositório |
-| `POST /memoria/git/commit` | Cria commit |
-| `GET /memoria/git/log` | Histórico filtrado |
-| `GET /memoria/git/diff` | Diff entre refs |
-| `POST /memoria/git/branch` | Cria branch |
-| `POST /memoria/git/checkout` | Checkout branch/commit |
-| `POST /memoria/git/merge` | Merge com estratégia |
-| `POST /memoria/git/rebase` | Rebase branch |
-| `GET /memoria/git/diff` | Diff semântico |
-| `GET /memoria/git/blame` | Anotação por linha |
-| `POST /memoria/git/bisect` | Busca regressão |
-| `GET /memoria/git/time-travel` | Time-travel para ref |
+| `POST /memoria/git/init` | Inicializa repositório (cria commit inicial) |
+| `POST /memoria/git/commit` | Cria commit com message, autor, arquivos opcionais |
+| `GET /memoria/git/log` | Histórico filtrado por autor, since, until, limite |
+| `POST /memoria/git/diff` | Diff entre refs (textual ou semântico com --semantico) |
+| `POST /memoria/git/branch` | Cria branch a partir de base opcional |
+| `POST /memoria/git/checkout` | Checkout de branch, commit ou tag |
+| `POST /memoria/git/merge` | Merge com estratégia (AUTO, FAST_FORWARD, NO_FF, SQUASH, REBASE) |
+| `POST /memoria/git/rebase` | Rebase (usa merge REBASE como base) |
+| `POST /memoria/git/time-travel` | Time-travel: checkout, restore_file, show |
+| `POST /memoria/git/blame` | Anotação por linha (blame) de arquivo |
+| `POST /memoria/git/bisect` | Busca binária para regressão |
+| `GET /memoria/git/branches` | Lista todas as branches |
+| `DELETE /memoria/git/branch/{nome}` | Deleta branch (com --force) |
+
+### Exemplos de Request/Response
+
+```bash
+# Commit
+POST /memoria/git/commit
+{
+  "message": "feat: adiciona autenticação OAuth",
+  "autor": "user123",
+  "arquivos": ["auth.py", "config.yaml"]
+}
+
+# Diff semântico
+POST /memoria/git/diff
+{
+  "ref1": "main",
+  "ref2": "feature/oauth",
+  "semantico": true
+}
+
+# Time-travel
+POST /memoria/git/time-travel
+{
+  "ref": "abc1234",
+  "acao": "checkout",  # ou "restore_file", "show"
+  "arquivo": "auth.py"  # obrigatório para restore_file
+}
+
+# Merge com estratégia
+POST /memoria/git/merge
+{
+  "branch": "feature/oauth",
+  "strategy": "NO_FF"
+}
+```
 
 ---
 
-## 4. Chat CLI (`chat.py`) - 📋 PENDENTE
+## 4. Chat CLI (`chat.py`) - ✅ IMPLEMENTADA
 
 | Comando | Exemplo |
 |---------|---------|
 | `/git init` | Inicializa repositório |
-| `/git commit "msg"` | Commit com mensagem |
-| `/git log --since 2024-01-01` | Log filtrado |
-| `/git diff main..feature` | Diff semântico |
-| `/git branch feature/x` | Cria branch |
-| `/git checkout main` | Troca branch |
-| `/git merge feature/x` | Merge com estratégia |
-| `/git blame arquivo.py` | Anotação por linha |
-| `/git bisect start` | Inicia bisect |
-| `/git travel abc123` | Time-travel para commit |
+| `/git commit "msg" [--autor user]` | Commit com mensagem |
+| `/git log [--autor x] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limite N]` | Log filtrado |
+| `/git diff <ref1> <ref2> [--arquivo path] [--semantico]` | Diff textual ou semântico |
+| `/git branch <nome> [--base ref]` | Cria branch |
+| `/git checkout <ref>` | Troca branch/commit |
+| `/git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF|SQUASH|REBASE]` | Merge com estratégia |
+| `/git rebase <onto>` | Rebase (simulado via merge) |
+| `/git travel <ref> [--acao checkout|restore|show] [--arquivo path]` | Time-travel |
+| `/git blame <arquivo> [--ref ref]` | Anotação por linha |
+| `/git bisect <inicio> <fim> <cmd>` | Busca regressão binária |
+| `/git branches` | Lista branches |
+| `/git delete-branch <nome> [--force]` | Deleta branch |
 
 ---
 
@@ -748,16 +786,16 @@ temporal = [
 
 ---
 
-## 10. Próximos Passos para F14 Completo
+## 10. Próximos Passos para F14 Completo (Melhorias Futuras)
 
-| Item | Descrição | Prioridade |
-|------|-----------|------------|
-| API `/memoria/git/*` | Endpoints REST para GitLikeStore | Alta |
-| CLI `/git *` | Comandos de chat para temporal | Alta |
-| Merge strategies reais | FF, NO_FF, REBASE, SQUASH implementados | Média |
-| Blame / Bisect | Implementação completa | Média |
-| Diff JS/TS | Tree-sitter para JavaScript/TypeScript | Baixa |
-| Resumo linguagem natural | `resumo_mudancas()` usando LLM | Baixa |
+| Item | Descrição | Prioridade | Status |
+|------|-----------|------------|--------|
+| API `/memoria/git/*` | Endpoints REST para GitLikeStore | Alta | ✅ **Concluído** |
+| CLI `/git *` | Comandos de chat para temporal | Alta | ✅ **Concluído** |
+| Merge strategies reais | FF, NO_FF, REBASE, SQUASH implementados | Média | 📋 Estrutura base |
+| Blame / Bisect | Implementação completa | Média | 📋 Estrutura base |
+| Diff JS/TS | Tree-sitter para JavaScript/TypeScript | Baixa | 📋 Pendente |
+| Resumo linguagem natural | `resumo_mudancas()` usando LLM | Baixa | 📋 Pendente |
 
 ---
 

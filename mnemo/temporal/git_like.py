@@ -11,16 +11,21 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 from uuid import uuid4
 
-# Lazy imports to avoid circular imports
+if TYPE_CHECKING:
+    from mnemo.permissoes import Permissoes
+    from mnemo.armazenamento import Armazenamento
+    from mnemo.indexador import Indexador
+
+# Lazy imports to avoid circular imports at runtime
 def _get_permissoes() -> Any:
-    from mnemo.memoria import Permissoes
+    from mnemo.permissoes import Permissoes
     return Permissoes
 
 def _get_armazenamento() -> Any:
-    from mnemo.memoria import Armazenamento
+    from mnemo.armazenamento import Armazenamento
     return Armazenamento
 
 def _get_indexador() -> Any:
@@ -88,7 +93,7 @@ class GitLikeStore:
         self.indexador = indexador or _get_indexador()
         gitlike_dir = raiz / ".gitlike"
         gitlike_dir.mkdir(parents=True, exist_ok=True)
-        self.con: Optional[sqlite3.Connection] = sqlite3.connect(gitlike_dir / "gitlike.db")
+        self.con = sqlite3.connect(gitlike_dir / "gitlike.db")
         self.con.row_factory = sqlite3.Row
         self._init_db()
 
@@ -443,7 +448,7 @@ class GitLikeStore:
         """Fecha a conexão com o banco de dados."""
         if hasattr(self, 'con') and self.con:
             self.con.close()
-            self.con = None
+            self.con = None  # type: ignore[assignment]
 
     def __enter__(self) -> "GitLikeStore":
         return self
