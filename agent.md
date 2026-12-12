@@ -14,7 +14,7 @@
 | F12 | Agentes de Memória Autônomos (Auto-curadoria, Sumarização) | ✅ Completo | 62ed747 |
 | F13 | Memória Colaborativa (compartilhamento, sync, conflitos) | ✅ Completo | 62ed747 |
 | F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | ✅ Completo (núcleo + API + CLI) | (em andamento) |
-| F15 | Agentes Especializados (code reviewer, research assistant, etc.) | 📋 Planejado | — |
+| F15 | Agentes Especializados (8 agentes implementados) | ✅ Implementado | (em andamento) |
 
 ---
 
@@ -37,6 +37,7 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 | F12 | 23 (agentes) |
 | F13 | 14 (colaborativo) |
 | F14 | 23 (temporal - git_like, branching, time_travel, diff_semantico) |
+| F15 | 0 (implementado - 8 agentes, testes a criar) |
 | **Total novos** | **98** |
 
 ---
@@ -45,11 +46,12 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 | Item | Descrição |
 |------|-----------|
-| **F15** | Agentes Especializados (code reviewer, research assistant, etc.) |
+| Testes F15 | Testes unitários/integração para 8 agentes especializados |
 | Auth | JWT/API Key para API pública |
 | Deploy | Dockerfile + docker-compose + k8s manifests |
 | Testes | Carga/concorrência (k6/Locust) |
 | Docs | Swagger UI automático do FastAPI |
+| Observabilidade | Dashboards Grafana, alertas, tracing distribuído |
 
 ---
 
@@ -856,11 +858,12 @@ temporal = [
 
 | Item | Descrição |
 |------|-----------|
-| **F15** | Agentes Especializados (code reviewer, research assistant, etc.) |
+| **F15** | Agentes Especializados — plano detalhado em `# Plano F15` abaixo (8 agentes, API, CLI, schema, testes) |
 | Auth | JWT/API Key para API pública |
 | Deploy | Dockerfile + docker-compose + k8s manifests |
 | Testes | Carga/concorrência (k6/Locust) |
 | Docs | Swagger UI automático do FastAPI |
+| Observabilidade | Dashboards Grafana, alertas, tracing distribuído |
 
 ---
 
@@ -1248,6 +1251,41 @@ agentes-especializados = [
 | Alinhamento com estilo do projeto | Configuração por projeto (style guide, patterns) |
 | Performance de agentes pesados | Execução assíncrona, cache, timeouts, queue |
 | Segurança de execução de código | Sandbox, timeouts, resource limits, no network |
+
+---
+
+## 12. F15 - Resumo da Implementação ✅
+
+### Agentes Implementados (8)
+
+| Agente | Arquivo | Capabilities Principais | Linhas (estimado) |
+|--------|---------|------------------------|-------------------|
+| **CodeReviewerAgent** | `code_reviewer.py` | `analyze_diff`, `check_style`, `find_bugs`, `check_security`, `generate_review_report` | ~600 |
+| **ResearchAssistantAgent** | `research_assistant.py` | `recall_entities`, `web_search`, `synthesize_findings`, `fact_check`, `generate_report` | ~500 |
+| **ArchitectAgent** | `architect.py` | `analyze_architecture`, `generate_adr`, `analyze_tradeoffs`, `diagram_architecture` | ~600 |
+| **DocWriterAgent** | `doc_writer.py` | `generate_api_docs`, `write_guide`, `update_changelog`, `lint_documentation` | ~550 |
+| **SecurityAnalystAgent** | `security_analyst.py` | `scan_secrets`, `check_dependencies`, `analyze_auth`, `generate_threat_model` | ~650 |
+| **PerfProfilerAgent** | `perf_profiler.py` | `analyze_profile`, `find_bottlenecks`, `benchmark_comparison`, `memory_analysis` | ~500 |
+| **TestGeneratorAgent** | `test_generator.py` | `generate_unit_tests`, `generate_property_tests`, `find_coverage_gaps`, `mutation_testing` | ~550 |
+| **RefactorAgent** | `refactor.py` | `analyze_coupling`, `plan_refactor`, `execute_refactor`, `verify_tests_pass` | ~500 |
+
+### Infraestrutura
+- **Base**: `SpecializedAgent` com injeção de dependências MNEMO (Recall, Reflect, GitLikeStore, WorkspaceManager)
+- **Factory**: `create_specialized_agent()` para criação dinâmica
+- **Config**: `SpecializedAgentConfig` com `confianca_minima`, `dry_run` por padrão
+- **Task/Result**: `AgentTask` / `AgentTaskResult` tipados
+
+### Integração MNEMO (F5-F14)
+- **Recall**: Busca híbrida/vetorial para contexto
+- **Reflect**: Consolidação de entidades para Research/Architect
+- **GitLikeStore (F14)**: Diff semântico para CodeReviewer, histórico para Architect
+- **Workspace (F13)**: Acesso a memória colaborativa
+
+### Próximos Passos para F15 Completo
+- [ ] Testes unitários/integração (`tests/test_agentes_especializados.py`)
+- [ ] Endpoints API `/memoria/agentes/especializados/*`
+- [ ] Comandos CLI `/agente *` no `chat.py`
+- [ ] Schema DB: `agentes_especializados`, `agente_execucoes`, `agente_findings`
 
 ---
 
