@@ -137,8 +137,68 @@ class GitLikeStore:
             CREATE INDEX IF NOT EXISTS idx_commits_autor ON commits(autor);
             CREATE INDEX IF NOT EXISTS idx_commits_timestamp ON commits(timestamp);
             CREATE INDEX IF NOT EXISTS idx_refs_commit ON refs(commit_id);
+
+            -- Agentes especializados (F15)
+            CREATE TABLE IF NOT EXISTS agentes_especializados (
+                id TEXT PRIMARY KEY,              -- code_reviewer, research_assistant, etc.
+                nome TEXT NOT NULL,
+                descricao TEXT,
+                capabilities JSON NOT NULL,       -- ["recall_code", "analyze_diff", ...]
+                configuracao JSON DEFAULT '{}',   -- config específica do agente
+                ativo BOOLEAN DEFAULT 1,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- Execuções de agentes especializados
+            CREATE TABLE IF NOT EXISTS agente_especializado_execucoes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agente_id TEXT NOT NULL REFERENCES agentes_especializados(id),
+                task_id TEXT NOT NULL,            -- UUID da task
+                input JSON NOT NULL,              -- Input da execução
+                output JSON,                      -- Output/resultados
+                findings JSON,                    -- Findings serializados
+                metricas JSON,                    -- Métricas da execução
+                status TEXT NOT NULL,             -- 'running', 'completed', 'failed', 'partial'
+                erro TEXT,
+                tempo_ms INTEGER,
+                dry_run BOOLEAN DEFAULT 1,
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                concluido_em TIMESTAMP
+            );
+
+            -- Findings de code review / security / etc.
+            CREATE TABLE IF NOT EXISTS agente_findings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                execucao_id INTEGER NOT NULL REFERENCES agente_especializado_execucoes(id),
+                agente_id TEXT NOT NULL REFERENCES agentes_especializados(id),
+                arquivo TEXT,
+                linha_inicio INTEGER,
+                linha_fim INTEGER,
+                severidade TEXT,                  -- 'critical', 'high', 'medium', 'low', 'info'
+                categoria TEXT,                   -- 'security', 'performance', 'style', 'bug', 'architecture'
+                regra_id TEXT,                    -- ID da regra que disparou
+                mensagem TEXT,
+                sugestao TEXT,
+                confianca REAL,
+                codigo_trecho TEXT,
+                status TEXT DEFAULT 'open',       -- 'open', 'fixed', 'wont_fix', 'false_positive'
+                criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            -- Índices para agentes especializados
+            CREATE INDEX IF NOT EXISTS idx_agente_execucoes_agente ON agente_especializado_execucoes(agente_id);
+            CREATE INDEX IF NOT EXISTS idx_agente_execucoes_status ON agente_especializado_execucoes(status);
+            CREATE INDEX IF NOT EXISTS idx_agente_execucoes_task ON agente_especializado_execucoes(task_id);
+            CREATE INDEX IF NOT EXISTS idx_findings_execucao ON agente_findings(execucao_id);
+            CREATE INDEX IF NOT EXISTS idx_findings_severidade ON agente_findings(severidade);
+            CREATE INDEX IF NOT EXISTS idx_findings_categoria ON agente_findings(categoria);
+            CREATE INDEX IF NOT EXISTS idx_findings_agente ON agente_findings(agente_id);
         """)
         self.con.commit()
+        
+        # Seed initial agents if table is empty
+        self._seed_agentes_especializados()
 
     def _hash_conteudo(self, conteudo: bytes) -> str:
         """Calcula SHA256 do conteúdo."""
@@ -449,6 +509,103 @@ class GitLikeStore:
         if hasattr(self, 'con') and self.con:
             self.con.close()
             self.con = None  # type: ignore[assignment]
+
+    def _seed_agentes_especializados(self) -> None:
+        """Insere agentes especializados padrão se a tabela estiver vazia."""
+        count = self.con.execute("SELECT COUNT(*) FROM agentes_especializados").fetchone()[0]
+        if count > 0:
+            return
+        
+        agentes_default = [
+            {
+                "id": "code_reviewer",
+                "nome": "Code Reviewer",
+                "descricao": "Revisão automática de código: estilo, bugs, segurança, performance",
+                "capabilities": json.dumps([
+                    "recall_code", "analyze_diff_semantic", "check_style",
+                    "find_bugs", "check_security", "suggest_improvements",
+                    "generate_review_report"
+                ]),
+            },
+            {
+                "id": "research_assistant",
+                "nome": "Research Assistant",
+                "descricao": "Pesquisa profunda: coleta, sintetiza, cita fontes",
+                "capabilities": json.dumps([
+                    "recall_entities", "recall_code", "web_search",
+                    "synthesize_findings", "fact_check", "generate_report",
+                    "track_sources"
+                ]),
+            },
+            {
+                "id": "architect",
+                "nome": "Architect",
+                "descricao": "Design de sistemas: ADRs, diagramas, trade-offs",
+                "capabilities": json.dumps([
+                    "recall_code", "recall_temporal", "analyze_architecture",
+                    "generate_adr", "analyze_tradeoffs", "suggest_patterns",
+                    "diagram_architecture", "review_design"
+                ]),
+            },
+            {
+                "id": "doc_writer",
+                "nome": "Doc Writer",
+                "descricao": "Documentação técnica: API docs, guias, changelogs",
+                "capabilities": json.dumps([
+                    "recall_code", "generate_embeddings", "generate_api_docs",
+                    "write_guide", "update_changelog", "lint_documentation",
+                    "translate_docs", "extract_examples"
+                ]),
+            },
+            {
+                "id": "security_analyst",
+                "nome": "Security Analyst",
+                "descricao": "Análise de segurança: vulns, secrets, compliance",
+                "capabilities": json.dumps([
+                    "recall_code", "scan_secrets", "check_dependencies",
+                    "analyze_auth", "check_compliance", "generate_threat_model",
+                    "penetration_test_hints"
+                ]),
+            },
+            {
+                "id": "perf_profiler",
+                "nome": "Perf Profiler",
+                "descricao": "Análise de performance: bottlenecks, otimizações",
+                "capabilities": json.dumps([
+                    "recall_code", "analyze_profile", "find_bottlenecks",
+                    "suggest_optimizations", "benchmark_comparison",
+                    "memory_analysis"
+                ]),
+            },
+            {
+                "id": "test_generator",
+                "nome": "Test Generator",
+                "descricao": "Geração de testes: unit, integration, property-based, mutation",
+                "capabilities": json.dumps([
+                    "recall_code", "analyze_code_for_tests", "generate_unit_tests",
+                    "generate_integration_tests", "generate_property_tests",
+                    "find_coverage_gaps", "mutate_tests"
+                ]),
+            },
+            {
+                "id": "refactor",
+                "nome": "Refactor",
+                "descricao": "Refatoração segura: extract, inline, move, rename",
+                "capabilities": json.dumps([
+                    "recall_code", "analyze_coupling", "plan_refactor",
+                    "execute_refactor", "verify_tests_pass", "suggest_modularization"
+                ]),
+            },
+        ]
+        
+        for agente in agentes_default:
+            self.con.execute(
+                """INSERT INTO agentes_especializados 
+                   (id, nome, descricao, capabilities, ativo) 
+                   VALUES (?, ?, ?, ?, 1)""",
+                (agente["id"], agente["nome"], agente["descricao"], agente["capabilities"]),
+            )
+        self.con.commit()
 
     def __enter__(self) -> "GitLikeStore":
         return self

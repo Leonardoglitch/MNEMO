@@ -14,14 +14,14 @@
 | F12 | Agentes de Memória Autônomos (Auto-curadoria, Sumarização) | ✅ Completo | 62ed747 |
 | F13 | Memória Colaborativa (compartilhamento, sync, conflitos) | ✅ Completo | 62ed747 |
 | F14 | Memória Temporal Avançada (versionamento, branching, time-travel) | ✅ Completo (núcleo + API + CLI) | (em andamento) |
-| F15 | Agentes Especializados (8 agentes implementados) | ✅ Implementado | (em andamento) |
+| F15 | Agentes Especializados (8 agentes + API + CLI + Schema DB) | ✅ Completo | (em andamento) |
 
 ---
 
 ## Testes Finais (Todas as Fases)
 
 ```
-214 testes passam
+235 testes passam
 mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erros esperados - deps opcionais não instaladas)
 ```
 
@@ -37,8 +37,8 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 | F12 | 23 (agentes) |
 | F13 | 14 (colaborativo) |
 | F14 | 23 (temporal - git_like, branching, time_travel, diff_semantico) |
-| F15 | 0 (implementado - 8 agentes, testes a criar) |
-| **Total novos** | **98** |
+| F15 | 21 (especializados - base, code_reviewer, research, architect, doc_writer, security, perf, test_gen, refactor) |
+| **Total novos** | **119** |
 
 ---
 
@@ -46,7 +46,6 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 | Item | Descrição |
 |------|-----------|
-| Testes F15 | Testes unitários/integração para 8 agentes especializados |
 | Auth | JWT/API Key para API pública |
 | Deploy | Dockerfile + docker-compose + k8s manifests |
 | Testes | Carga/concorrência (k6/Locust) |
@@ -1282,12 +1281,326 @@ agentes-especializados = [
 - **Workspace (F13)**: Acesso a memória colaborativa
 
 ### Próximos Passos para F15 Completo
-- [ ] Testes unitários/integração (`tests/test_agentes_especializados.py`)
-- [ ] Endpoints API `/memoria/agentes/especializados/*`
-- [ ] Comandos CLI `/agente *` no `chat.py`
-- [ ] Schema DB: `agentes_especializados`, `agente_execucoes`, `agente_findings`
+- [x] Testes unitários/integração (`tests/test_agentes_especializados.py`) — 21 testes passam
+- [x] Endpoints API `/memoria/agentes/especializados/*` — 5 endpoints implementados
+- [x] Comandos CLI `/agente *` no `chat.py` — 4 subcomandos (listar, info, executar, historico)
+- [x] Schema DB: `agentes_especializados`, `agente_execucoes`, `agente_findings` — tabelas criadas em `git_like.py` com seed automático
 
 ---
+
+## 13. Plano Detalhado: Completar F15 (Infraestrutura)
+
+### 13.1 Testes Unitários/Integração (`tests/test_agentes_especializados.py`)
+
+| Teste | Agente | Descrição |
+|-------|--------|-----------|
+| `test_code_reviewer_happy_path` | CodeReviewer | Detecta issue de segurança em código |
+| `test_code_reviewer_style` | CodeReviewer | Detecta violações de estilo (line length, naming) |
+| `test_code_reviewer_complexity` | CodeReviewer | Detecta alta complexidade ciclomática |
+| `test_research_assistant_synthesis` | ResearchAssistant | Sintetiza múltiplas fontes da memória |
+| `test_research_assistant_fact_check` | ResearchAssistant | Verifica contradições contra memória |
+| `test_architect_analyze_coupling` | Architect | Calcula acoplamento aferente/eferente |
+| `test_architect_generate_adr` | Architect | Gera ADR válido com estrutura correta |
+| `test_architect_tradeoff_analysis` | Architect | Analisa trade-offs entre opções |
+| `test_doc_writer_api_docs` | DocWriter | Gera OpenAPI spec válido de endpoints |
+| `test_doc_writer_changelog` | DocWriter | Gera changelog Conventional Commits |
+| `test_security_scan_secrets` | SecurityAnalyst | Detecta secrets hardcoded (AWS keys, passwords) |
+| `test_security_check_deps` | SecurityAnalyst | Verifica vulnerabilidades em dependências |
+| `test_security_auth_analysis` | SecurityAnalyst | Identifica endpoints sem autenticação |
+| `test_perf_profiler_bottlenecks` | PerfProfiler | Identifica string concat em loop, N+1 queries |
+| `test_perf_profiler_complexity` | PerfProfiler | Detecta alta complexidade ciclomática |
+| `test_test_generator_unit` | TestGenerator | Gera testes pytest que passam |
+| `test_test_generator_property` | TestGenerator | Gera testes Hypothesis para funções puras |
+| `test_test_generator_coverage` | TestGenerator | Identifica gaps de cobertura |
+| `test_refactor_extract_method` | Refactor | Planeja extract method com variáveis |
+| `test_refactor_coupling_analysis` | Refactor | Identifica módulos com alto acoplamento |
+| `test_factory_create_agents` | Base | Factory cria todos os 8 agentes corretamente |
+| `test_agent_task_result_serialization` | Base | Task/Result serializam para JSON |
+
+**Estrutura do arquivo de testes:**
+```python
+# tests/test_agentes_especializados.py
+import pytest
+from mnemo.agentes.especializados import (
+    create_specialized_agent,
+    AgentTask,
+    CodeReviewerAgent,
+    ResearchAssistantAgent,
+    ArchitectAgent,
+    DocWriterAgent,
+    SecurityAnalystAgent,
+    PerfProfilerAgent,
+    TestGeneratorAgent,
+    RefactorAgent,
+)
+
+class TestCodeReviewerAgent:
+    @pytest.fixture
+    def agent(self, memoria_fake):
+        return create_specialized_agent("code_reviewer", memoria_fake)
+
+    @pytest.mark.asyncio
+    async def test_detects_sql_injection(self, agent):
+        task = AgentTask(id="t1", agent_id="code_reviewer", input={
+            "arquivos": ["test.py"],
+            "focus": ["security"]
+        })
+        # Mock memoria.armazenamento.ler para retornar código com SQLi
+        result = await agent.execute_specialized(task)
+        assert result.status == "completed"
+        findings = result.findings
+        assert any(f["regra_id"] == "sql_injection" for f in findings)
+
+    # ... mais testes
+
+class TestResearchAssistantAgent:
+    # ...
+
+class TestArchitectAgent:
+    # ...
+
+# ... demais agentes
+```
+
+---
+
+### 13.2 Endpoints API (`api_memoria.py`)
+
+Adicionar ao `Servicos`:
+```python
+# Em construir_servicos(), após git:
+from mnemo.agentes.especializados import create_specialized_agent
+
+# Factory de agentes especializados
+def get_especializado(agent_id: str, memoria: Any, **deps) -> SpecializedAgent:
+    return create_specialized_agent(agent_id, memoria, **deps)
+```
+
+**Endpoints a implementar:**
+
+| Endpoint | Método | Descrição |
+|----------|--------|-----------|
+| `GET /memoria/agentes/especializados` | Listar agentes disponíveis |
+| `GET /memoria/agentes/especializados/{agent_id}` | Info do agente (capabilities, config) |
+| `POST /memoria/agentes/especializados/{agent_id}/executar` | Executa task no agente |
+| `GET /memoria/agentes/especializados/{agent_id}/execucoes` | Histórico de execuções |
+| `GET /memoria/agentes/especializados/{agent_id}/execucoes/{exec_id}` | Detalhes de execução |
+
+**Exemplo Request/Response:**
+
+```bash
+# Executar CodeReviewer
+POST /memoria/agentes/especializados/code_reviewer/executar
+{
+  "task_id": "review-123",
+  "input": {
+    "pr_id": "456",
+    "base_ref": "main",
+    "head_ref": "feature/auth",
+    "focus": ["security", "performance", "style"]
+  },
+  "dry_run": true
+}
+
+# Response
+{
+  "task_id": "review-123",
+  "agent_id": "code_reviewer",
+  "status": "completed",
+  "output": {
+    "report": "# Code Review Report...",
+    "findings": [...],
+    "metricas": {...}
+  },
+  "tempo_ms": 1250
+}
+```
+
+---
+
+### 13.3 Comandos CLI (`chat.py`)
+
+Adicionar ao loop principal de comandos:
+
+```python
+if texto.startswith("/agente "):
+    parts = shlex.split(texto)
+    if len(parts) < 2:
+        print("Uso: /agente listar|executar|info|historico")
+        continue
+    
+    sub = parts[1]
+    
+    if sub == "listar":
+        agentes = listar_agentes_especializados()
+        for a in agentes:
+            print(f"  {a['id']}: {a['nome']} - {a['descricao']}")
+            print(f"    Capabilities: {', '.join(a['capabilities'])}")
+    
+    elif sub == "info" and len(parts) >= 3:
+        agent_id = parts[2]
+        info = get_agente_info(agent_id)
+        if info:
+            print(f"Agente: {info['nome']}")
+            print(f"Descrição: {info['descricao']}")
+            print(f"Capabilities: {', '.join(info['capabilities'])}")
+        else:
+            print(f"Agente não encontrado: {agent_id}")
+    
+    elif sub == "executar" and len(parts) >= 3:
+        agent_id = parts[2]
+        # Parse JSON input ou flags
+        # /agente executar code_reviewer --input '{"pr_id":"123"}'
+        # /agente executar research_assistant --query "OAuth2 vs OIDC"
+    
+    elif sub == "historico" and len(parts) >= 3:
+        agent_id = parts[2]
+        # Lista execuções passadas do agente
+```
+
+**Comandos planejados:**
+
+| Comando | Exemplo |
+|---------|---------|
+| `/agente listar` | Lista 8 agentes disponíveis |
+| `/agente info code_reviewer` | Mostra capabilities do agente |
+| `/agente executar code_reviewer --pr 123 --focus security` | Executa code review |
+| `/agente executar research_assistant --query "OAuth2 vs OIDC" --depth deep` | Pesquisa profunda |
+| `/agente executar architect --action analyze --path ./src` | Análise arquitetural |
+| `/agente executar doc_writer --action generate --format openapi` | Gera API docs |
+| `/agente executar security_analyst --action scan --path ./src` | Scan de segurança |
+| `/agente executar perf_profiler --action analyze --path ./src` | Análise performance |
+| `/agente executar test_generator --action generate --framework pytest` | Gera testes |
+| `/agente executar refactor --action plan --goal extract_method --file x.py:10-50` | Planeja refatoração |
+| `/agente historico code_reviewer` | Histórico de execuções |
+
+---
+
+### 13.4 Schema DB (SQLite)
+
+```sql
+-- Agentes especializados registrados
+CREATE TABLE agentes_especializados (
+    id TEXT PRIMARY KEY,              -- code_reviewer, research_assistant, etc.
+    nome TEXT NOT NULL,
+    descricao TEXT,
+    capabilities JSON NOT NULL,       -- ["recall_code", "analyze_diff", ...]
+    configuracao JSON DEFAULT '{}',   -- config específica do agente
+    ativo BOOLEAN DEFAULT 1,
+    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Execuções de agentes especializados
+CREATE TABLE agente_especializado_execucoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agente_id TEXT NOT NULL REFERENCES agentes_especializados(id),
+    task_id TEXT NOT NULL,            -- UUID da task
+    input JSON NOT NULL,              -- Input da execução
+    output JSON,                      -- Output/resultados
+    findings JSON,                    -- Findings serializados
+    metricas JSON,                    -- Métricas da execução
+    status TEXT NOT NULL,             -- 'running', 'completed', 'failed', 'partial'
+    erro TEXT,
+    tempo_ms INTEGER,
+    dry_run BOOLEAN DEFAULT 1,
+    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    concluido_em TIMESTAMP
+);
+
+-- Findings de code review / security / etc.
+CREATE TABLE agente_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execucao_id INTEGER NOT NULL REFERENCES agente_especializado_execucoes(id),
+    agente_id TEXT NOT NULL REFERENCES agentes_especializados(id),
+    arquivo TEXT,
+    linha_inicio INTEGER,
+    linha_fim INTEGER,
+    severidade TEXT,                  -- 'critical', 'high', 'medium', 'low', 'info'
+    categoria TEXT,                   -- 'security', 'performance', 'style', 'bug', 'architecture'
+    regra_id TEXT,                    -- ID da regra que disparou
+    mensagem TEXT,
+    sugestao TEXT,
+    confianca REAL,
+    codigo_trecho TEXT,
+    status TEXT DEFAULT 'open',       -- 'open', 'fixed', 'wont_fix', 'false_positive'
+    criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Índices
+CREATE INDEX idx_agente_execucoes_agente ON agente_especializado_execucoes(agente_id);
+CREATE INDEX idx_agente_execucoes_status ON agente_especializado_execucoes(status);
+CREATE INDEX idx_agente_execucoes_task ON agente_especializado_execucoes(task_id);
+CREATE INDEX idx_findings_execucao ON agente_findings(execucao_id);
+CREATE INDEX idx_findings_severidade ON agente_findings(severidade);
+CREATE INDEX idx_findings_categoria ON agente_findings(categoria);
+CREATE INDEX idx_findings_agente ON agente_findings(agente_id);
+
+-- Dados iniciais (seed)
+INSERT INTO agentes_especializados (id, nome, descricao, capabilities) VALUES
+('code_reviewer', 'Code Reviewer', 'Revisão automática de código', '["recall_code","analyze_diff_semantic","check_style","find_bugs","check_security","suggest_improvements","generate_review_report"]'),
+('research_assistant', 'Research Assistant', 'Pesquisa profunda', '["recall_entities","recall_code","web_search","synthesize_findings","fact_check","generate_report","track_sources"]'),
+('architect', 'Architect', 'Design de sistemas', '["recall_code","recall_temporal","analyze_architecture","generate_adr","analyze_tradeoffs","suggest_patterns","diagram_architecture","review_design"]'),
+('doc_writer', 'Doc Writer', 'Documentação técnica', '["recall_code","generate_embeddings","generate_api_docs","write_guide","update_changelog","lint_documentation","translate_docs","extract_examples"]'),
+('security_analyst', 'Security Analyst', 'Análise de segurança', '["recall_code","scan_secrets","check_dependencies","analyze_auth","check_compliance","generate_threat_model","penetration_test_hints"]'),
+('perf_profiler', 'Perf Profiler', 'Análise de performance', '["recall_code","analyze_profile","find_bottlenecks","suggest_optimizations","benchmark_comparison","memory_analysis"]'),
+('test_generator', 'Test Generator', 'Geração de testes', '["recall_code","analyze_code_for_tests","generate_unit_tests","generate_integration_tests","generate_property_tests","find_coverage_gaps","mutate_tests"]'),
+('refactor', 'Refactor', 'Refatoração segura', '["recall_code","analyze_coupling","plan_refactor","execute_refactor","verify_tests_pass","suggest_modularization"]');
+```
+
+---
+
+### 13.5 Estimativa de Esforço Restante
+
+| Item | Esforço Estimado |
+|------|------------------|
+| Testes (20 testes) | ~400 linhas |
+| API endpoints (5) | ~200 linhas |
+| CLI commands (11) | ~150 linhas |
+| Schema DB + migração | ~100 linhas |
+| Integração `construir_servicos()` | ~50 linhas |
+| **Total** | **~900 linhas** |
+
+---
+
+### 13.6 Dependências Adicionais (opcionais)
+
+```toml
+# pyproject.toml
+[project.optional-dependencies]
+agentes-especializados = [
+    # Code analysis
+    "ruff>=0.4",                 # Linting (code_reviewer)
+    "bandit>=1.7",               # SAST (security_analyst)
+    "semgrep>=1.0",              # Pattern analysis
+    "vulture>=2.10",             # Dead code detection
+    
+    # Testing
+    "hypothesis>=6.90",          # Property-based (test_generator)
+    "pytest-mutate>=0.1",        # Mutation testing
+    "coverage>=7.0",             # Coverage analysis
+    
+    # Refactoring
+    "libcst>=1.0",               # CST (refactor)
+    "rope>=1.10",                # Refactoring lib
+    
+    # Architecture diagrams
+    "mermaid-cli>=10.0",         # Mermaid (via npm)
+    "graphviz>=0.20",            # Graphviz
+]
+```
+
+---
+
+## Próximos Passos Após F15
+
+| Item | Descrição |
+|------|-----------|
+| Auth | JWT/API Key para API pública |
+| Deploy | Dockerfile + docker-compose + k8s manifests |
+| Testes | Carga/concorrência (k6/Locust) |
+| Docs | Swagger UI automático do FastAPI |
+| Observabilidade | Dashboards Grafana, alertas, tracing distribuído |
 
 ## 11. Integração com F12 (Agentes Autônomos)
 

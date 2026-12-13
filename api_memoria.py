@@ -36,6 +36,14 @@ from mnemo.memoria.esquema import incrementar_versao_vetores
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
 from mnemo.temporal import GitLikeStore
+from mnemo.agentes.especializados import (
+    create_specialized_agent,
+    AgentTask,
+    AgentTaskResult,
+    AGENTES_ESPECIALIZADOS,
+    listar_agentes_especializados,
+    get_agente_info,
+)
 
 
 # --- Modelos de pedido ---
@@ -105,6 +113,22 @@ class GitBisectRequest(BaseModel):
     inicio: str
     fim: str
     teste_comando: str
+
+
+# --- Specialized Agents Models ---
+
+class AgenteExecutarRequest(BaseModel):
+    task_id: str
+    input: Dict[str, Any]
+    dry_run: bool = True
+    timeout_seg: int = 300
+
+
+class AgenteInfoResponse(BaseModel):
+    id: str
+    nome: str
+    descricao: str
+    capabilities: List[str]
 
 
 # --- Serviços ---
@@ -688,6 +712,99 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             bm = BranchManager(s.git)
             bm.delete_branch(nome, force)
         return {"status": "deleted", "branch": nome}
+
+    # ==================== AGENTES ESPECIALIZADOS (F15) ====================
+
+    @app.get("/memoria/agentes/especializados")
+    def listar_agentes_especializados(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Lista todos os agentes especializados disponíveis."""
+        agentes = listar_agentes_especializados()
+        return {"agentes": agentes}
+
+    @app.get("/memoria/agentes/especializados/{agent_id}")
+    def info_agente_especializado(agent_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Retorna informações de um agente especializado específico."""
+        info = get_agente_info(agent_id)
+        if info is None:
+            raise HTTPException(404, f"Agente não encontrado: {agent_id}")
+        return info
+
+    @app.post("/memoria/agentes/especializados/{agent_id}/executar")
+    def executar_agente_especializado(
+        agent_id: str,
+        pedido: AgenteExecutarRequest,
+        s: Servicos = Depends(obter_servicos)
+    ) -> Dict[str, Any]:
+        """Executa uma task em um agente especializado."""
+        # Verifica se agente existe
+        info = get_agente_info(agent_id)
+        if info is None:
+            raise HTTPException(404, f"Agente não encontrado: {agent_id}")
+
+        # Cria agente especializado
+        try:
+            agent = create_specialized_agent(
+                agent_id,
+                s.indexador.memoria if hasattr(s.indexador, 'memoria') else None,
+                recall=s.recall,
+                reflect=s.reflect,
+                git_store=s.git,
+                indexador=s.indexador,
+                cliente_llm=s.cliente_llm,
+            )
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+        # Executa task
+        task = AgentTask(
+            id=pedido.task_id,
+            agent_id=agent_id,
+            input=pedido.input,
+            dry_run=pedido.dry_run,
+            timeout_seg=pedido.timeout_seg,
+        )
+
+        import asyncio
+        try:
+            # Executa de forma síncrona (FastAPI roda em threadpool)
+            result = asyncio.run(asyncio.wait_for(
+                agent.execute_specialized(task),
+                timeout=pedido.timeout_seg
+            ))
+        except asyncio.TimeoutError:
+            raise HTTPException(408, f"Timeout após {pedido.timeout_seg}s")
+        except Exception as e:
+            raise HTTPException(500, f"Erro ao executar agente: {e}")
+
+        # Converte AgentTaskResult para dict
+        return {
+            "task_id": result.task_id,
+            "agent_id": result.agent_id,
+            "status": result.status,
+            "output": result.output,
+            "findings": result.findings,
+            "metricas": result.metricas,
+            "erro": result.erro,
+            "tempo_ms": result.tempo_ms,
+        }
+
+    @app.get("/memoria/agentes/especializados/{agent_id}/execucoes")
+    def historico_execucoes_agente(agent_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Lista histórico de execuções de um agente (placeholder - requer DB)."""
+        info = get_agente_info(agent_id)
+        if info is None:
+            raise HTTPException(404, f"Agente não encontrado: {agent_id}")
+        # TODO: Implementar consulta ao banco de dados
+        return {"agente_id": agent_id, "execucoes": [], "message": "Requer implementação de persistência"}
+
+    @app.get("/memoria/agentes/especializados/{agent_id}/execucoes/{exec_id}")
+    def detalhes_execucao_agente(agent_id: str, exec_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Detalhes de uma execução específica (placeholder - requer DB)."""
+        info = get_agente_info(agent_id)
+        if info is None:
+            raise HTTPException(404, f"Agente não encontrado: {agent_id}")
+        # TODO: Implementar consulta ao banco de dados
+        return {"execucao_id": exec_id, "message": "Requer implementação de persistência"}
 
     return app
 

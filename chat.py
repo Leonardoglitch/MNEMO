@@ -37,6 +37,13 @@ from mnemo.memoria import (
     estimar_tokens,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, SemanticDiff, MergeStrategy
+from mnemo.agentes.especializados import (
+    create_specialized_agent,
+    AgentTask,
+    AGENTES_ESPECIALIZADOS,
+    listar_agentes_especializados,
+    get_agente_info,
+)
 from config import Config, DEFAULTS
 from chat_ui import ChatUI
 from rich.panel import Panel
@@ -1083,6 +1090,153 @@ def main() -> None:
                 else:
                     ui.console.print(f"[error]Subcomando git desconhecido: {sub}[/error]")
                     ui.console.print("[muted]Disponíveis: init, commit, log, diff, branch, checkout, merge, rebase, travel, blame, bisect, branches, delete-branch[/muted]")
+                    continue
+
+            # ==================== AGENTES ESPECIALIZADOS (F15) ====================
+            if texto.startswith("/agente "):
+                parts = shlex.split(texto)
+                if len(parts) < 2:
+                    ui.console.print("[warning]Uso:[/warning] /agente listar|info|executar|historico")
+                    continue
+                
+                sub = parts[1]
+                
+                if sub == "listar":
+                    agentes = listar_agentes_especializados()
+                    ui.console.print(f"[info]Agentes Especializados Disponíveis ({len(agentes)}):[/info]")
+                    for a in agentes:
+                        ui.console.print(f"  [bold]{a['id']}[/bold]: {a['nome']}")
+                        ui.console.print(f"    {a['descricao']}")
+                        ui.console.print(f"    Capabilities: {', '.join(a['capabilities'])}")
+                    continue
+                
+                elif sub == "info":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /agente info <agent_id>")
+                        continue
+                    agent_id = parts[2]
+                    info = get_agente_info(agent_id)
+                    if info:
+                        ui.console.print(f"[info]Agente: {info['nome']} ({info['id']})[/info]")
+                        ui.console.print(f"  Descrição: {info['descricao']}")
+                        ui.console.print(f"  Capabilities: {', '.join(info['capabilities'])}")
+                    else:
+                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                    continue
+                
+                elif sub == "executar":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /agente executar <agent_id> --input '{\"key\": \"value\"}' [--dry-run] [--timeout N]")
+                        continue
+                    
+                    agent_id = parts[2]
+                    info = get_agente_info(agent_id)
+                    if not info:
+                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                        continue
+                    
+                    # Parse --input, --dry-run, --timeout
+                    input_data = {}
+                    dry_run = True
+                    timeout = 300
+                    
+                    # Join remaining parts and parse
+                    remaining = " ".join(parts[3:])
+                    
+                    # Simple JSON input parsing
+                    import re
+                    input_match = re.search(r'--input\s+(\{.*?\})', remaining)
+                    if input_match:
+                        try:
+                            input_data = json.loads(input_match.group(1))
+                        except json.JSONDecodeError:
+                            ui.console.print("[error]JSON inválido no --input[/error]")
+                            continue
+                    
+                    if "--dry-run" in remaining:
+                        dry_run = True
+                    elif "--no-dry-run" in remaining:
+                        dry_run = False
+                    
+                    timeout_match = re.search(r'--timeout\s+(\d+)', remaining)
+                    if timeout_match:
+                        timeout = int(timeout_match.group(1))
+                    
+                    # Cria e executa agente
+                    ui.console.print(f"[info]Executando agente {agent_id}...[/info]")
+                    try:
+                        agent = create_specialized_agent(
+                            agent_id,
+                            None,  # memoria - not needed for most agents
+                            recall=recall,
+                            reflect=reflect,
+                            git_store=git_store,
+                            indexador=vault.indexador,
+                            cliente_llm=cliente,
+                        )
+                    except ValueError as e:
+                        ui.console.print(f"[error]{e}[/error]")
+                        continue
+                    
+                    task = AgentTask(
+                        id=f"cli-{int(time.time())}",
+                        agent_id=agent_id,
+                        input=input_data,
+                        dry_run=dry_run,
+                        timeout_seg=timeout,
+                    )
+                    
+                    try:
+                        import asyncio
+                        result = asyncio.run(asyncio.wait_for(
+                            agent.execute_specialized(task),
+                            timeout=timeout
+                        ))
+                    except asyncio.TimeoutError:
+                        ui.console.print(f"[error]Timeout após {timeout}s[/error]")
+                        continue
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao executar agente: {e}[/error]")
+                        continue
+                    
+                    # Exibe resultado
+                    if result.status == "completed":
+                        ui.console.print(f"[success]Agente {agent_id} executado com sucesso[/success]")
+                        ui.console.print(f"  Tempo: {result.tempo_ms}ms")
+                        
+                        # Exibe findings se houver
+                        if result.findings:
+                            ui.console.print(f"  Findings: {len(result.findings)}")
+                            for f in result.findings[:10]:
+                                sev = f.get('severidade', 'info')
+                                cat = f.get('categoria', '')
+                                msg = f.get('mensagem', f.get('claim', ''))[:100]
+                                ui.console.print(f"    [{sev}] {cat}: {msg}")
+                        
+                        # Exibe metricas
+                        if result.metricas:
+                            ui.console.print(f"  Métricas: {result.metricas}")
+                    else:
+                        ui.console.print(f"[error]Agente falhou: {result.erro}[/error]")
+                    
+                    continue
+                
+                elif sub == "historico":
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /agente historico <agent_id>")
+                        continue
+                    agent_id = parts[2]
+                    info = get_agente_info(agent_id)
+                    if not info:
+                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                        continue
+                    ui.console.print(f"[info]Histórico do agente {agent_id}[/info]")
+                    ui.console.print("[muted]Requer implementação de persistência no banco de dados[/muted]")
+                    continue
+                
+                else:
+                    ui.console.print(f"[error]Subcomando agente desconhecido: {sub}[/error]")
+                    ui.console.print("[muted]Disponíveis: listar, info, executar, historico[/muted]")
                     continue
 
             if texto == "/memorizar":

@@ -67,6 +67,11 @@ class SpecializedAgent(BaseAgent):
         """Execução específica do domínio."""
         pass
 
+    @property
+    def nome(self) -> str:
+        """Nome do agente - usa agent_id por padrão."""
+        return self.agent_id
+
     async def executar(self) -> AgentResult:
         """Execução padrão - delega para execute_specialized se task fornecida."""
         # Agentes especializados são on-demand, não agendados
