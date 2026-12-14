@@ -7,16 +7,16 @@
     com diferentes cenários e configurações.
 
 .PARAMETER Scenario
-    Cenário de teste: smoke, load, stress, spike, all
+    Cenario de teste: smoke, load, stress, spike, all
 
 .PARAMETER BaseUrl
-    URL base da API MNEMO (padrão: http://localhost:8000)
+    URL base da API MNEMO (padrao: http://localhost:8000)
 
 .PARAMETER VUs
-    Número de virtual users (para cenários customizados)
+    Numero de virtual users (para cenarios customizados)
 
 .PARAMETER Duration
-    Duração do teste (ex: 1m, 2m, 5m)
+    Duracao do teste (ex: 1m, 2m, 5m)
 
 .PARAMETER OutputJson
     Arquivo para salvar resultados em JSON
@@ -64,81 +64,81 @@ function Write-Colored($message, $color) {
     Write-Host $message -ForegroundColor $color
 }
 
-function Check-K6Installed() {
+function Test-K6Installed() {
     try {
         $version = k6 version 2>&1 | Select-Object -First 1
-        Write-Colored "✓ k6 encontrado: $version" $green
+        Write-Colored "[OK] k6 encontrado: $version" $green
         return $true
     } catch {
-        Write-Colored "✗ k6 não encontrado!" $red
+        Write-Colored "[ERRO] k6 nao encontrado!" $red
         Write-Colored "Instale com: choco install k6  ou  scoop install k6" $yellow
         return $false
     }
 }
 
-function Check-ApiHealth($baseUrl) {
+function Test-ApiHealth($baseUrl) {
     Write-Colored "`nVerificando API em $baseUrl..." $cyan
     try {
         $response = Invoke-RestMethod -Uri "$baseUrl/health" -Method Get -TimeoutSec 10
         if ($response.status -eq 'ok') {
-            Write-Colored "✓ API respondendo: $($response.status)" $green
+            Write-Colored "[OK] API respondendo: $($response.status)" $green
             return $true
         }
     } catch {
-        Write-Colored "✗ API não disponível em $baseUrl" $red
+        Write-Colored "[ERRO] API nao disponivel em $baseUrl" $red
         Write-Colored "  Inicie a API com: python -m uvicorn api_memoria:app --host 0.0.0.0 --port 8000" $yellow
         return $false
     }
 }
 
-function Run-K6Test($scenario, $baseUrl, $vus, $duration, $outputJson, $verbose, $dryRun) {
+function Invoke-K6Test($scenario, $baseUrl, $vus, $duration, $outputJson, $verbose, $dryRun) {
     $scriptPath = Join-Path $PSScriptRoot "k6_load_test.js"
-    
+
     if (-not (Test-Path $scriptPath)) {
-        Write-Colored "✗ Script k6 não encontrado: $scriptPath" $red
+        Write-Colored "[ERRO] Script k6 nao encontrado: $scriptPath" $red
         return $false
     }
 
     $env:BASE_URL = $baseUrl
     $env:TEST_TYPE = $scenario
 
-    $args = @(
+    $k6Args = @(
         'run',
         '--scenario', $scenario,
         $scriptPath
     )
 
     if ($vus -gt 0) {
-        $args += '--vus', $vus.ToString()
+        $k6Args += '--vus', $vus.ToString()
     }
 
     if ($duration) {
-        $args += '--duration', $duration
+        $k6Args += '--duration', $duration
     }
 
     if ($outputJson) {
-        $args += '--out', "json=$outputJson"
+        $k6Args += '--out', "json=$outputJson"
     }
 
     if ($verbose) {
-        $args += '--verbose'
+        $k6Args += '--verbose'
     }
 
     if ($dryRun) {
-        $args += '--dry-run'
+        $k6Args += '--dry-run'
     }
 
-    Write-Colored "`nExecutando: k6 $($args -join ' ')" $cyan
-    Write-Colored "Cenário: $scenario | Base URL: $baseUrl" $cyan
+    Write-Colored "`nExecutando: k6 $($k6Args -join ' ')" $cyan
+    Write-Colored "Cenario: $scenario | Base URL: $baseUrl" $cyan
     if ($vus) { Write-Colored "VUs: $vus" $cyan }
-    if ($duration) { Write-Colored "Duração: $duration" $cyan }
+    if ($duration) { Write-Colored "Duracao: $duration" $cyan }
     Write-Colored "" $cyan
 
     $startTime = Get-Date
     $exitCode = 0
 
     try {
-        & k6 @args
+        & k6 @k6Args
         $exitCode = $LASTEXITCODE
     } catch {
         Write-Colored "Erro ao executar k6: $_" $red
@@ -149,10 +149,10 @@ function Run-K6Test($scenario, $baseUrl, $vus, $duration, $outputJson, $verbose,
     Write-Colored "`nTempo total: $($elapsed.ToString('mm\:ss'))" $cyan
 
     if ($exitCode -eq 0) {
-        Write-Colored "✓ Teste concluído com sucesso!" $green
+        Write-Colored "[OK] Teste concluido com sucesso!" $green
         return $true
     } else {
-        Write-Colored "✗ Teste falhou (exit code: $exitCode)" $red
+        Write-Colored "[ERRO] Teste falhou (exit code: $exitCode)" $red
         return $false
     }
 }
@@ -161,49 +161,49 @@ function Run-K6Test($scenario, $baseUrl, $vus, $duration, $outputJson, $verbose,
 # MAIN
 # ============================================
 
-Write-Colored "╔══════════════════════════════════════════╗" $cyan
-Write-Colored "║     MNEMO Load Test Runner (k6)          ║" $cyan
-Write-Colored "╚══════════════════════════════════════════╝" $cyan
+Write-Colored "============================================" $cyan
+Write-Colored "    MNEMO Load Test Runner (k6)            " $cyan
+Write-Colored "============================================" $cyan
 
 # Verifica k6
-if (-not (Check-K6Installed)) {
+if (-not (Test-K6Installed)) {
     exit 1
 }
 
 # Verifica API
-if (-not (Check-ApiHealth $BaseUrl)) {
+if (-not (Test-ApiHealth $BaseUrl)) {
     Write-Colored "`nDica: Inicie a API antes de rodar os testes:" $yellow
     Write-Colored "  cd C:\Users\leona\Documents\Projeto\MNEMO" $yellow
     Write-Colored "  python -m uvicorn api_memoria:app --host 0.0.0.0 --port 8000" $yellow
     exit 1
 }
 
-# Executa cenários
+# Executa cenarios
 $success = $true
 
 switch ($Scenario) {
     'all' {
         $scenarios = @('smoke', 'load', 'stress', 'spike')
         foreach ($s in $scenarios) {
-            Write-Colored "`n═══ $s ═══" $cyan
-            if (-not (Run-K6Test $s $BaseUrl $VUs $Duration $OutputJson $Verbose $DryRun)) {
+            Write-Colored "`n=== $s ===" $cyan
+            if (-not (Invoke-K6Test $s $BaseUrl $VUs $Duration $OutputJson $Verbose $DryRun)) {
                 $success = $false
                 if (-not $DryRun) { break }
             }
-            Start-Sleep -Seconds 5  # Pausa entre cenários
+            Start-Sleep -Seconds 5  # Pausa entre cenarios
         }
     }
     default {
-        $success = Run-K6Test $Scenario $BaseUrl $VUs $Duration $OutputJson $Verbose $DryRun
+        $success = Invoke-K6Test $Scenario $BaseUrl $VUs $Duration $OutputJson $Verbose $DryRun
     }
 }
 
 # Resultado final
-Write-Colored "`n═══ RESULTADO FINAL ═══" $cyan
+Write-Colored "`n=== RESULTADO FINAL ===" $cyan
 if ($success) {
-    Write-Colored "✓ TODOS OS TESTES PASSARAM" $green
+    Write-Colored "[OK] TODOS OS TESTES PASSARAM" $green
     exit 0
 } else {
-    Write-Colored "✗ ALGUNS TESTES FALHARAM" $red
+    Write-Colored "[ERRO] ALGUNS TESTES FALHARAM" $red
     exit 1
 }
