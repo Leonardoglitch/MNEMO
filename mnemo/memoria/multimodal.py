@@ -34,7 +34,7 @@ except ImportError:
     TRANSFORMERS_AVAILABLE = False
 
 try:
-    import fitz  # type: ignore[import-not-found]
+    import pymupdf as fitz  # type: ignore[import-not-found]
     PYMUPDF_AVAILABLE = True
 except ImportError:
     PYMUPDF_AVAILABLE = False
