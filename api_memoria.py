@@ -41,7 +41,7 @@ from mnemo.agentes.especializados import (
     AgentTask,
     AgentTaskResult,
     AGENTES_ESPECIALIZADOS,
-    listar_agentes_especializados,
+    listar_agentes_especializados as _listar_agentes_especializados,
     get_agente_info,
 )
 
@@ -716,9 +716,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     # ==================== AGENTES ESPECIALIZADOS (F15) ====================
 
     @app.get("/memoria/agentes/especializados")
-    def listar_agentes_especializados(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+    def listar_agentes_especializados_endpoint(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Lista todos os agentes especializados disponíveis."""
-        agentes = listar_agentes_especializados()
+        agentes = _listar_agentes_especializados()
         return {"agentes": agentes}
 
     @app.get("/memoria/agentes/especializados/{agent_id}")

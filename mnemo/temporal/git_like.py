@@ -93,7 +93,7 @@ class GitLikeStore:
         self.indexador = indexador or _get_indexador()
         gitlike_dir = raiz / ".gitlike"
         gitlike_dir.mkdir(parents=True, exist_ok=True)
-        self.con = sqlite3.connect(gitlike_dir / "gitlike.db")
+        self.con = sqlite3.connect(gitlike_dir / "gitlike.db", check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self._init_db()
 

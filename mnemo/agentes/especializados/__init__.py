@@ -131,5 +131,14 @@ def listar_agentes_especializados() -> List[Dict]:
 
 
 def get_agente_info(agent_id: str) -> Optional[Dict]:
-    """Retorna info de um agente específico."""
-    return AGENTES_ESPECIALIZADOS.get(agent_id)
+    """Retorna info de um agente específico (sem a classe para serialização)."""
+    info = AGENTES_ESPECIALIZADOS.get(agent_id)
+    if info is None:
+        return None
+    # Retorna cópia sem a classe para permitir serialização
+    return {
+        "id": agent_id,
+        "nome": info["nome"],
+        "descricao": info["descricao"],
+        "capabilities": info["capabilities"],
+    }
