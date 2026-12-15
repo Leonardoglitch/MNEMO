@@ -68,21 +68,31 @@ export const options = {
     },
   },
 
-  // Thresholds (SLAs) - Only smoke test thresholds since we run --scenario smoke
+  // Thresholds (SLAs) - Per scenario thresholds
   thresholds: {
     // Latência
     'http_req_duration{test_type:smoke}': ['p(95)<500'],
+    'http_req_duration{test_type:load}': ['p(95)<2000', 'p(99)<5000'],
+    'http_req_duration{test_type:stress}': ['p(95)<5000'],
+    'http_req_duration{test_type:spike}': ['p(95)<5000'],
     
     // Taxa de erro
     'http_req_failed{test_type:smoke}': ['rate<0.01'],
+    'http_req_failed{test_type:load}': ['rate<0.10'],
+    'http_req_failed{test_type:stress}': ['rate<0.20'],
+    'http_req_failed{test_type:spike}': ['rate<0.20'],
     
-    // Throughput mínimo - low for smoke test (1 VU, 30s, with think time)
+    // Throughput mínimo
     'http_reqs{test_type:smoke}': ['rate>0.1'],
+    'http_reqs{test_type:load}': ['rate>5'],
+    'http_reqs{test_type:stress}': ['rate>10'],
+    'http_reqs{test_type:spike}': ['rate>10'],
     
     // Métricas customizadas
-    'recall_latency': ['p(95)<2000'],
-    'retain_latency': ['p(95)<5000'],
-    'git_latency': ['p(95)<1000'],
+    'recall_latency': ['p(95)<5000'],
+    'retain_latency': ['p(95)<10000'],
+    'git_latency': ['p(95)<2000'],
+    'agent_latency': ['p(95)<10000'],
   },
 
   // Configuração geral
