@@ -2,8 +2,8 @@
 
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
-![Tests](https://img.shields.io/badge/tests-111%20passing-brightgreen)
-![Mypy](https://img.shields.io/badge/mypy--strict-full%20project-blue)
+![Tests](https://img.shields.io/badge/tests-235%20passing-brightgreen)
+![Mypy](https://img.shields.io/badge/mypy--strict-core%20project-blue)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -153,7 +153,7 @@ python chat.py
 
 ```bash
 python -m pytest tests/ -v
-# 111 testes: permissões, índice, modelo NVIDIA, chat, ferramentas, UI, config, histórico, tags
+# 235 testes: permissões, índice, modelo NVIDIA, chat, ferramentas, UI, config, histórico, tags, tags, agentes, temporal, agentes especializados
 ```
 
 ## Desenvolvimento
@@ -171,19 +171,23 @@ Todos os erros de tipo foram corrigidos. O projeto passa em `mypy --strict` sem 
 
 ```
 tests/
-├── test_permissoes.py       # Whitelist, path traversal
-├── test_armazenamento.py    # CRUD, backups, lixo
-├── test_indexador.py        # FTS5, reindexação, diacríticos
-├── test_ferramentas.py      # 5 ferramentas do agente
-├── test_modelo_nvidia.py    # Cliente HTTP, streaming
-├── test_chat.py             # Loop tool-calling, comandos
-├── test_chat_ui.py          # UI, formatação, TUI histórico
-├── test_config.py           # Config persistente, validação
-├── test_historico.py        # Histórico: TUI, busca, filtros, export/import, autocomplete
-└── test_tags.py             # Tags: armazenamento, indexador, ferramentas, integração (26 testes)
+├── test_permissoes.py           # Whitelist, path traversal
+├── test_armazenamento.py        # CRUD, backups, lixo
+├── test_indexador.py            # FTS5, reindexação, diacríticos
+├── test_ferramentas.py          # 5 ferramentas do agente
+├── test_modelo_nvidia.py        # Cliente HTTP, streaming
+├── test_chat.py                 # Loop tool-calling, comandos
+├── test_chat_ui.py              # UI, formatação, TUI histórico
+├── test_config.py               # Config persistente, validação
+├── test_historico.py            # Histórico: TUI, busca, filtros, export/import, autocomplete
+├── test_tags.py                 # Tags: armazenamento, indexador, ferramentas, integração (26 testes)
+├── test_temporal.py             # GitLikeStore, branching, time_travel, diff_semantico (23 testes)
+├── test_agentes_especializados.py  # CodeReviewer, Research, Architect, DocWriter, Security, Perf, TestGen, Refactor (21 testes)
+├── test_agentes.py              # Agentes autônomos F12 (23 testes)
+└── test_colaborativo.py         # Workspace, sync, conflicts (14 testes)
 ```
 
-**Total: 111 testes**
+**Total: 235 testes**
 
 ### Convenções de Código
 

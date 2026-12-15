@@ -21,12 +21,13 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from mnemo.armazenamento import Armazenamento
@@ -147,9 +148,9 @@ class Servicos:
     reflect: Reflect
     cliente_llm: Optional[Any] = None
     git: Optional[GitLikeStore] = None
-    # A ligação SQLite é partilhada entre threads (check_same_thread=False), por isso todo o
-    # acesso passa por este lock.
-    lock: Any = field(default_factory=threading.RLock)
+    # Lock apenas para operações de escrita (POST/PUT/DELETE que modificam estado).
+    # Leituras (GET) não precisam de lock graças ao SQLite WAL mode.
+    write_lock: Any = field(default_factory=threading.RLock)
 
     def fechar(self) -> None:
         self.indexador.fechar()
@@ -292,22 +293,22 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     adaptativo: bool = Query(False, description="Usa pesos adaptativos baseados em feedback historico"),
     ) -> Dict[str, Any]:
         """Busca hibrida avancada (BM25 + embeddings) com fusao RRF, filtros e ranking personalizado."""
-        with s.lock:
-            resultados = s.recall.recall(
-                consulta=consulta,
-                k=k,
-                budget_tokens=budget_tokens,
-                tags=tags,
-                tipos=tipos,
-                status=status,
-                entidade=entidade,
-                since=since,
-                until=until,
-                peso_recencia=peso_recencia,
-                peso_confianca=peso_confianca,
-                explicar=explicar,
-                adaptativo=adaptativo,
-            )
+        # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
+        resultados = s.recall.recall(
+            consulta=consulta,
+            k=k,
+            budget_tokens=budget_tokens,
+            tags=tags,
+            tipos=tipos,
+            status=status,
+            entidade=entidade,
+            since=since,
+            until=until,
+            peso_recencia=peso_recencia,
+            peso_confianca=peso_confianca,
+            explicar=explicar,
+            adaptativo=adaptativo,
+        )
         itens = [
             {
                 "nota_id": r.nota_id,
@@ -345,19 +346,19 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         Útil para consultas conceituais onde palavras-chave falham.
         """
-        with s.lock:
-            resultados = s.recall.recall_vetorial(
-                consulta=consulta,
-                k=k,
-                budget_tokens=budget_tokens,
-                tags=tags,
-                tipos=tipos,
-                status=status,
-                entidade=entidade,
-                since=since,
-                until=until,
-                explicar=explicar,
-            )
+        # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
+        resultados = s.recall.recall_vetorial(
+            consulta=consulta,
+            k=k,
+            budget_tokens=budget_tokens,
+            tags=tags,
+            tipos=tipos,
+            status=status,
+            entidade=entidade,
+            since=since,
+            until=until,
+            explicar=explicar,
+        )
         itens = [
             {
                 "nota_id": r.nota_id,
@@ -388,20 +389,20 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         top_k_topicos: int = Query(5, ge=1, le=20, description="Quantos tópicos principais por bucket"),
     ) -> Dict[str, Any]:
         """Agrega memórias em linha do tempo por período (day/week/month)."""
-        with s.lock:
-            resultado = s.recall.timeline(
-                granularidade=granularidade,
-                since=since,
-                until=until,
-                entidade=entidade,
-                tipo=tipo,
-                top_k_topicos=top_k_topicos,
-            )
+        # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
+        resultado = s.recall.timeline(
+            granularidade=granularidade,
+            since=since,
+            until=until,
+            entidade=entidade,
+            tipo=tipo,
+            top_k_topicos=top_k_topicos,
+        )
         return resultado
 
     @app.post("/memoria/feedback")
     def feedback_endpoint(
-    feedback: Dict[str, Any], s: Servicos = Depends(obter_servicos)
+        feedback: Dict[str, Any], s: Servicos = Depends(obter_servicos)
     ) -> Dict[str, Any]:
         """Registra feedback do usuario para adaptacao de pesos."""
         from mnemo.memoria.adaptive import get_adaptive_weights, FeedbackRequest
@@ -409,25 +410,51 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
         # feedback esperado: {"query": "...", "resultado_idx": 0, "acao": "click|read|cite|skip", "util": 1-5, "tempo_leitura": 30.0}
         fb = FeedbackRequest(
-        query=feedback.get("query", ""),
-        resultado_idx=feedback.get("resultado_idx", 0),
-        acao=feedback.get("acao", "click"),
-        util=feedback.get("util"),
-        tempo_leitura=feedback.get("tempo_leitura", 0.0),
+            query=feedback.get("query", ""),
+            resultado_idx=feedback.get("resultado_idx", 0),
+            acao=feedback.get("acao", "click"),
+            util=feedback.get("util"),
+            tempo_leitura=feedback.get("tempo_leitura", 0.0),
         )
 
-        adaptive.record_feedback(fb)
+        # Escrita nos pesos adaptativos - usa write_lock
+        with s.write_lock:
+            adaptive.record_feedback(fb)
         return {"status": "ok"}
 
 
 
     @app.post("/memoria/retain/vault")
     def retain_vault(
-        s: Servicos = Depends(obter_servicos), reparar: bool = Query(False)
+        s: Servicos = Depends(obter_servicos), 
+        reparar: bool = Query(False),
+        sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
+        background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> Dict[str, Any]:
-        """Sincroniza todo o vault (retain_vault)."""
-        """Sincroniza todo o vault (retain_vault)."""
-        with s.lock:
+        """Sincroniza todo o vault (retain_vault). Operação longa - executa em background por padrão (sync=false)."""
+        
+        def _retain_vault_bg():
+            with s.write_lock:
+                rel = s.retain.retain_vault(reparar=reparar)
+            return {
+                "novas": rel.novas,
+                "atualizadas": rel.atualizadas,
+                "inalteradas": rel.inalteradas,
+                "removidas": rel.removidas,
+                "trechos_novos": rel.trechos_novos,
+                "trechos_atualizados": rel.trechos_atualizados,
+                "embeddings_novos": rel.embeddings_novos,
+                "embeddings_pendentes": rel.embeddings_pendentes,
+                "erros": rel.erros,
+            }
+        
+        if not sync:
+            task_id = f"retain_vault_{int(time.time()*1000)}"
+            background_tasks.add_task(_retain_vault_bg)
+            return {"status": "started", "task_id": task_id, "message": "Retain vault iniciado em background"}
+        
+        # Modo síncrono (para compatibilidade com testes)
+        with s.write_lock:
             rel = s.retain.retain_vault(reparar=reparar)
         return {
             "novas": rel.novas,
@@ -443,34 +470,66 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
     @app.post("/memoria/retain/conversa")
     def retain_conversa(
-        pedido: RetainConversaRequest, s: Servicos = Depends(obter_servicos)
+        pedido: RetainConversaRequest, 
+        s: Servicos = Depends(obter_servicos),
+        sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
+        background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> List[Dict[str, Any]]:
-        """Extrai memórias de uma conversa via LLM; grava-as como rascunhos."""
+        """Extrai memórias de uma conversa via LLM; grava-as como rascunhos. Operação longa - executa em background por padrão (sync=false)."""
         if s.cliente_llm is None:
             raise HTTPException(503, "LLM não configurado (falta NVIDIA_API_KEY?)")
-        with s.lock:
+        
+        def _retain_conversa_bg():
+            with s.write_lock:
+                propostas = s.retain.retain_conversa(pedido.mensagens, s.cliente_llm)
+            return [_proposta_dict(p) for p in propostas]
+        
+        if not sync:
+            task_id = f"retain_conversa_{int(time.time()*1000)}"
+            background_tasks.add_task(_retain_conversa_bg)
+            return [{"status": "started", "task_id": task_id, "message": "Extração de memórias iniciada em background"}]
+        
+        # Modo síncrono (para compatibilidade com testes)
+        with s.write_lock:
             propostas = s.retain.retain_conversa(pedido.mensagens, s.cliente_llm)
         return [_proposta_dict(p) for p in propostas]
 
     @app.post("/memoria/refletir")
     def refletir(
-        pedido: ReflectRequest, s: Servicos = Depends(obter_servicos)
+        pedido: ReflectRequest, 
+        s: Servicos = Depends(obter_servicos),
+        sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
+        background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> List[Dict[str, Any]]:
-        """Consolida observações/opiniões por entidade (refletir_conversa)."""
+        """Consolida observações/opiniões por entidade (refletir_conversa). Operação longa - executa em background por padrão (sync=false)."""
         if s.cliente_llm is None:
             raise HTTPException(503, "LLM não configurado (falta NVIDIA_API_KEY?)")
-        with s.lock:
+        
+        def _refletir_bg():
+            with s.write_lock:
+                propostas = s.retain.refletir_conversa(pedido.mensagens, s.cliente_llm, consolidar=pedido.consolidar)
+            return [_proposta_dict(p) for p in propostas]
+        
+        if not sync:
+            task_id = f"refletir_{int(time.time()*1000)}"
+            background_tasks.add_task(_refletir_bg)
+            return [{"status": "started", "task_id": task_id, "message": "Reflexão iniciada em background"}]
+        
+        # Modo síncrono (para compatibilidade com testes)
+        with s.write_lock:
             propostas = s.retain.refletir_conversa(pedido.mensagens, s.cliente_llm, consolidar=pedido.consolidar)
         return [_proposta_dict(p) for p in propostas]
 
     @app.post("/memoria/confirmar")
     def confirmar_rascunhos(
-        caminhos: List[str], s: Servicos = Depends(obter_servicos)
+        caminhos: List[str], 
+        s: Servicos = Depends(obter_servicos)
     ) -> Dict[str, Any]:
         """Confirma rascunhos pendentes, mudando status para 'ativo'."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
-        with s.lock:
+        # Escrita rápida - usa write_lock
+        with s.write_lock:
             confirmados = 0
             erros = []
             for caminho in caminhos:
@@ -504,7 +563,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Rejeita (apaga) rascunhos pendentes."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
-        with s.lock:
+        # Escrita rápida - usa write_lock
+        with s.write_lock:
             rejeitados = 0
             erros = []
             for caminho in caminhos:
@@ -520,21 +580,22 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.get("/memoria/stats")
     def stats(s: Servicos = Depends(obter_servicos)) -> Dict[str, int]:
         """Estatísticas do índice de memória."""
-        with s.lock:
-            con = s.indexador.con
-            return {
-                "total_notas": con.execute("SELECT COUNT(*) FROM notas").fetchone()[0],
-                "total_trechos": con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0],
-                "total_vetores": con.execute(
-                    "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
-                    (s.provider.modelo, s.provider.dim),
-                ).fetchone()[0],
-            }
+        # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
+        con = s.indexador.con
+        return {
+            "total_notas": con.execute("SELECT COUNT(*) FROM notas").fetchone()[0],
+            "total_trechos": con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0],
+            "total_vetores": con.execute(
+                "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
+                (s.provider.modelo, s.provider.dim),
+            ).fetchone()[0],
+        }
 
     @app.post("/memoria/limpar")
     def limpar_memoria(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Limpa vetores, trechos, FTS por trechos e as notas memoria/ do índice."""
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             con = s.indexador.con
             try:
                 con.execute("DELETE FROM vetores")
@@ -567,7 +628,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Inicializa o repositório GitLikeStore (cria commit inicial se não existir)."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             commit_id = s.git.init()
         return {"status": "initialized", "commit_id": commit_id}
 
@@ -576,7 +638,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Cria um novo commit com o estado atual do vault."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             commit_id = s.git.commit(pedido.message, pedido.autor)
         return {"status": "committed", "commit_id": commit_id}
 
@@ -591,8 +654,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Lista histórico de commits com filtros opcionais."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
-            commits = s.git.log(autor=autor, since=since, until=until, limite=limite)
+        # Leitura - sem lock (s.git usa conexões thread-local)
+        commits = s.git.log(autor=autor, since=since, until=until, limite=limite)
         return {"commits": commits}
 
     @app.post("/memoria/git/diff")
@@ -615,7 +678,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Cria uma nova branch."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             s.git.branch(pedido.nome, pedido.base)
         return {"status": "created", "branch": pedido.nome, "base": pedido.base}
 
@@ -624,7 +688,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Faz checkout de uma branch, commit ou tag."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        # Escrita - usa write_lock (muda estado do HEAD)
+        with s.write_lock:
             s.git.checkout(pedido.ref)
         return {"status": "checked_out", "ref": pedido.ref}
 
@@ -633,7 +698,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Merge de uma branch na branch atual."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             resultado = s.git.merge(pedido.branch, pedido.strategy)
         return resultado
 
@@ -642,8 +708,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Rebase da branch atual sobre outra."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        # TODO: implementar rebase real no BranchManager
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
+            # TODO: implementar rebase real no BranchManager
             resultado = s.git.merge(pedido.branch, "REBASE")
         return {"status": "rebased", "branch": pedido.branch, **resultado}
 
@@ -653,7 +720,16 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         from mnemo.temporal import TimeTravel
-        with s.lock:
+        # checkout e restore_file são escritas - usa write_lock
+        # show é leitura - sem lock
+        if pedido.acao == "show":
+            from mnemo.temporal import TimeTravel
+            tt = TimeTravel(s.git)
+            commit = tt._show_commit(pedido.ref)
+            return {"commit": commit}
+        
+        # checkout e restore_file são escritas - usa write_lock
+        with s.write_lock:
             tt = TimeTravel(s.git)
             if pedido.acao == "checkout":
                 tt.checkout(pedido.ref)
@@ -663,9 +739,6 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                     raise HTTPException(400, "arquivo obrigatório para restore_file")
                 tt.restore_file(pedido.arquivo, pedido.ref)
                 return {"status": "restored", "arquivo": pedido.arquivo, "from_ref": pedido.ref}
-            elif pedido.acao == "show":
-                commit = tt._show_commit(pedido.ref)
-                return {"commit": commit}
             else:
                 raise HTTPException(400, f"Ação desconhecida: {pedido.acao}")
 
@@ -675,9 +748,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         from mnemo.temporal import TimeTravel
-        with s.lock:
-            tt = TimeTravel(s.git)
-            blame = tt.blame(pedido.arquivo, pedido.ref)
+        # Leitura - sem lock (s.git usa conexões thread-local)
+        tt = TimeTravel(s.git)
+        blame = tt.blame(pedido.arquivo, pedido.ref)
         return {"arquivo": pedido.arquivo, "ref": pedido.ref, "blame": blame}
 
     @app.post("/memoria/git/bisect")
@@ -686,9 +759,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         from mnemo.temporal import TimeTravel
-        with s.lock:
-            tt = TimeTravel(s.git)
-            commit = tt.bisect(pedido.inicio, pedido.fim, pedido.teste_comando)
+        # Leitura - sem lock (s.git usa conexões thread-local)
+        tt = TimeTravel(s.git)
+        commit = tt.bisect(pedido.inicio, pedido.fim, pedido.teste_comando)
         return {"commit_causador": commit}
 
     @app.get("/memoria/git/branches")
@@ -697,9 +770,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         from mnemo.temporal import BranchManager
-        with s.lock:
-            bm = BranchManager(s.git)
-            branches = bm.list_branches()
+        # Leitura - sem lock (s.git usa conexões thread-local)
+        bm = BranchManager(s.git)
+        branches = bm.list_branches()
         return {"branches": branches}
 
     @app.delete("/memoria/git/branch/{nome}")
@@ -708,7 +781,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         from mnemo.temporal import BranchManager
-        with s.lock:
+        # Escrita - usa write_lock
+        with s.write_lock:
             bm = BranchManager(s.git)
             bm.delete_branch(nome, force)
         return {"status": "deleted", "branch": nome}

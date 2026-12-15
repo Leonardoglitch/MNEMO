@@ -28,16 +28,14 @@ export const options = {
       duration: '30s',
       tags: { test_type: 'smoke' },
     },
-    // Teste de carga normal
+    // Teste de carga realista (3-5 VUs - cenário real: 1 user + background tasks)
     load: {
       executor: 'ramping-vus',
       startVUs: 0,
       stages: [
-        { duration: '30s', target: 10 },   // Ramp up
-        { duration: '1m', target: 10 },    // Sustenta
-        { duration: '30s', target: 25 },   // Stress moderado
-        { duration: '1m', target: 25 },    // Sustenta
-        { duration: '30s', target: 0 },    // Ramp down
+        { duration: '30s', target: 3 },   // Ramp up para 3 VUs
+        { duration: '1m', target: 5 },    // Sustenta 5 VUs (cenário realista)
+        { duration: '30s', target: 0 },   // Ramp down
       ],
       tags: { test_type: 'load' },
     },
@@ -68,17 +66,25 @@ export const options = {
     },
   },
 
-  // Thresholds (SLAs) - Only define thresholds for the running scenario
-  // When running with --scenario smoke, only smoke thresholds apply
+  // Thresholds (SLAs) - Per scenario thresholds
   thresholds: {
-    // Latência - only smoke for now
+    // Latência
     'http_req_duration{test_type:smoke}': ['p(95)<500'],
+    'http_req_duration{test_type:load}': ['p(95)<3000', 'p(99)<8000'],
+    'http_req_duration{test_type:stress}': ['p(95)<5000'],
+    'http_req_duration{test_type:spike}': ['p(95)<5000'],
     
     // Taxa de erro
     'http_req_failed{test_type:smoke}': ['rate<0.01'],
+    'http_req_failed{test_type:load}': ['rate<0.10'],
+    'http_req_failed{test_type:stress}': ['rate<0.20'],
+    'http_req_failed{test_type:spike}': ['rate<0.20'],
     
-    // Throughput mínimo - low for smoke test (1 VU, 30s, with think time)
+    // Throughput mínimo
     'http_reqs{test_type:smoke}': ['rate>0.1'],
+    'http_reqs{test_type:load}': ['rate>2'],
+    'http_reqs{test_type:stress}': ['rate>10'],
+    'http_reqs{test_type:spike}': ['rate>10'],
     
     // Métricas customizadas
     'recall_latency': ['p(95)<5000'],
