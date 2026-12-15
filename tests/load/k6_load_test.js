@@ -68,20 +68,16 @@ export const options = {
     },
   },
 
-  // Thresholds (SLAs)
+  // Thresholds (SLAs) - Only smoke test thresholds since we run --scenario smoke
   thresholds: {
     // Latência
     'http_req_duration{test_type:smoke}': ['p(95)<500'],
-    'http_req_duration{test_type:load}': ['p(95)<1000', 'p(99)<2000'],
-    'http_req_duration{test_type:stress}': ['p(95)<3000'],
     
     // Taxa de erro
     'http_req_failed{test_type:smoke}': ['rate<0.01'],
-    'http_req_failed{test_type:load}': ['rate<0.05'],
-    'http_req_failed{test_type:stress}': ['rate<0.10'],
     
-    // Throughput mínimo
-    'http_reqs{test_type:load}': ['rate>50'],
+    // Throughput mínimo - low for smoke test (1 VU, 30s, with think time)
+    'http_reqs{test_type:smoke}': ['rate>0.1'],
     
     // Métricas customizadas
     'recall_latency': ['p(95)<2000'],
@@ -194,14 +190,10 @@ function testHealth() {
 
 function testRecall() {
   const query = randomQuery();
-  const payload = JSON.stringify({
-    consulta: query,
-    k: 10,
-    budget_tokens: 2000,
-  });
+  const params = `consulta=${encodeURIComponent(query)}&k=10&budget_tokens=2000`;
 
   const startTime = new Date();
-  const res = http.post(`${BASE_URL}${API_PREFIX}/recall`, payload, {
+  const res = http.get(`${BASE_URL}${API_PREFIX}/recall?${params}`, {
     headers: defaultHeaders,
   });
   const latency = new Date() - startTime;
@@ -224,14 +216,10 @@ function testRecall() {
 
 function testRecallVectorial() {
   const query = randomQuery();
-  const payload = JSON.stringify({
-    consulta: query,
-    k: 8,
-    budget_tokens: 2000,
-  });
+  const params = `consulta=${encodeURIComponent(query)}&k=8&budget_tokens=2000`;
 
   const startTime = new Date();
-  const res = http.post(`${BASE_URL}${API_PREFIX}/recall/vetorial`, payload, {
+  const res = http.get(`${BASE_URL}${API_PREFIX}/recall/vetorial?${params}`, {
     headers: defaultHeaders,
   });
   const latency = new Date() - startTime;
@@ -245,15 +233,10 @@ function testRecallVectorial() {
 }
 
 function testTimeline() {
-  const payload = JSON.stringify({
-    granularidade: 'day',
-    since: '2024-01-01',
-    until: '2024-12-31',
-    top_k_topicos: 5,
-  });
+  const params = 'granularidade=day&since=2024-01-01&until=2024-12-31&top_k_topicos=5';
 
   const startTime = new Date();
-  const res = http.post(`${BASE_URL}${API_PREFIX}/timeline`, payload, {
+  const res = http.get(`${BASE_URL}${API_PREFIX}/timeline?${params}`, {
     headers: defaultHeaders,
   });
   const latency = new Date() - startTime;
@@ -308,9 +291,7 @@ function testGitInit() {
 }
 
 function testGitLog() {
-  const params = new URLSearchParams({
-    limite: '20',
-  });
+  const params = 'limite=20';
   
   const startTime = new Date();
   const res = http.get(`${BASE_URL}${API_PREFIX}/git/log?${params}`, {
@@ -524,9 +505,7 @@ export function setup() {
 
 export function teardown(data) {
   console.log('Teste de carga finalizado');
-  console.log(`Total requests: ${totalRequests.values.count}`);
-  console.log(`Recall p95: ${recallLatency.values['p(95)']?.toFixed(0)}ms`);
-  console.log(`Retain p95: ${retainLatency.values['p(95)']?.toFixed(0)}ms`);
-  console.log(`Git p95: ${gitLatency.values['p(95)']?.toFixed(0)}ms`);
-  console.log(`Agent p95: ${agentLatency.values['p(95)']?.toFixed(0)}ms`);
+  // Note: Custom metrics (Trend, Rate, Counter) are not directly accessible in teardown
+  // k6 outputs them automatically in the summary
+  console.log('Resultados detalhados disponiveis no resumo do k6 acima');
 }

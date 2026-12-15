@@ -368,9 +368,24 @@ class GitLikeStore:
         self,
         limite: int = 20,
         autor: Optional[str] = None,
+        since: Optional[datetime] = None,
+        until: Optional[datetime] = None,
+        # Aliases em português para compatibilidade
         desde: Optional[datetime] = None,
+        ate: Optional[datetime] = None,
     ) -> List[Dict[str, Any]]:
-        """Retorna histórico de commits."""
+        """Retorna histórico de commits.
+        
+        Args:
+            limite: Número máximo de commits a retornar
+            autor: Filtrar por autor
+            since/desde: Data inicial (ISO format)
+            until/ate: Data final (ISO format)
+        """
+        # Suporta tanto since/until (inglês) quanto desde/ate (português)
+        data_inicio = since or desde
+        data_fim = until or ate
+        
         query = "SELECT id, parent_ids, message, autor, timestamp, tree_hash, metadados FROM commits"
         params: List[Any] = []
         conditions: List[str] = []
@@ -378,9 +393,12 @@ class GitLikeStore:
         if autor:
             conditions.append("autor = ?")
             params.append(autor)
-        if desde:
+        if data_inicio:
             conditions.append("timestamp >= ?")
-            params.append(desde.isoformat())
+            params.append(data_inicio.isoformat())
+        if data_fim:
+            conditions.append("timestamp <= ?")
+            params.append(data_fim.isoformat())
         
         if conditions:
             query += " WHERE " + " AND ".join(conditions)
