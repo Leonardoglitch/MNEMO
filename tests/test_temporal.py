@@ -53,6 +53,9 @@ def git_store(temp_dir):
     
     # Fecha a conexão para evitar erros de permissão no cleanup
     store.close()
+    # Força garbage collection para garantir que conexões são fechadas
+    import gc
+    gc.collect()
 
 
 class TestGitLikeStore:

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -78,7 +79,11 @@ class Ref:
 
 
 class GitLikeStore:
-    """Armazenamento estilo Git para versionamento de notas."""
+    """Armazenamento estilo Git para versionamento de notas.
+    
+    Usa thread-local connections com WAL mode para permitir leituras concorrentes.
+    Cada thread obtém a sua própria conexão SQLite.
+    """
 
     def __init__(
         self,
@@ -91,15 +96,44 @@ class GitLikeStore:
         self.permissoes = permissoes or _get_permissoes()
         self.armazenamento = armazenamento or _get_armazenamento()
         self.indexador = indexador or _get_indexador()
-        gitlike_dir = raiz / ".gitlike"
-        gitlike_dir.mkdir(parents=True, exist_ok=True)
-        self.con = sqlite3.connect(gitlike_dir / "gitlike.db", check_same_thread=False)
-        self.con.row_factory = sqlite3.Row
+        self.gitlike_dir = raiz / ".gitlike"
+        self.gitlike_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.gitlike_dir / "gitlike.db"
+        self._local = threading.local()
+        self._all_connections: List[sqlite3.Connection] = []  # Track all connections for cleanup
+        # Cria conexão inicial para _init_db
+        self._init_connection().row_factory = sqlite3.Row
         self._init_db()
+
+    def _get_connection(self) -> sqlite3.Connection:
+        """Retorna conexão thread-local, criando se necessário."""
+        if not hasattr(self._local, 'con') or self._local.con is None:
+            con = sqlite3.connect(self.db_path, check_same_thread=False)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA busy_timeout=5000")
+            self._local.con = con
+            self._all_connections.append(con)
+        return self._local.con
+
+    def _init_connection(self) -> sqlite3.Connection:
+        """Cria conexão inicial para _init_db."""
+        con = sqlite3.connect(self.db_path, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        return con
+
+    @property
+    def con(self) -> sqlite3.Connection:
+        """Propriedade de compatibilidade - retorna conexão thread-local."""
+        return self._get_connection()
 
     def _init_db(self) -> None:
         """Inicializa tabelas do GitLikeStore."""
-        self.con.executescript("""
+        con = self._init_connection()
+        # WAL mode permite leituras concorrentes com escrita + busy_timeout evita locks longos
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=5000")  # 5s max wait for lock
+        con.executescript("""
             CREATE TABLE IF NOT EXISTS blobs (
                 id TEXT PRIMARY KEY,
                 conteudo BLOB NOT NULL,
@@ -195,7 +229,7 @@ class GitLikeStore:
             CREATE INDEX IF NOT EXISTS idx_findings_categoria ON agente_findings(categoria);
             CREATE INDEX IF NOT EXISTS idx_findings_agente ON agente_findings(agente_id);
         """)
-        self.con.commit()
+        self._get_connection().commit()
         
         # Seed initial agents if table is empty
         self._seed_agentes_especializados()
@@ -211,9 +245,9 @@ class GitLikeStore:
     def _criar_blob(self, conteudo: bytes) -> str:
         """Cria blob e retorna hash."""
         hash_id = self._hash_conteudo(conteudo)
-        existing = self.con.execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
+        existing = self._get_connection().execute("SELECT 1 FROM blobs WHERE id = ?", (hash_id,)).fetchone()
         if not existing:
-            self.con.execute(
+            self._get_connection().execute(
                 "INSERT INTO blobs (id, conteudo, tamanho) VALUES (?, ?, ?)",
                 (hash_id, conteudo, len(conteudo)),
             )
@@ -224,9 +258,9 @@ class GitLikeStore:
         entries_serialized = json.dumps(entries, sort_keys=True)
         hash_id = self._hash_objeto(entries_serialized)
         
-        existing = self.con.execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
+        existing = self._get_connection().execute("SELECT 1 FROM trees WHERE id = ?", (hash_id,)).fetchone()
         if not existing:
-            self.con.execute(
+            self._get_connection().execute(
                 "INSERT INTO trees (id, entries) VALUES (?, ?)",
                 (hash_id, entries_serialized),
             )
@@ -252,7 +286,7 @@ class GitLikeStore:
         commit_serialized = json.dumps(commit_data, sort_keys=True)
         commit_hash = self._hash_objeto(commit_data)
         
-        self.con.execute(
+        self._get_connection().execute(
             """INSERT INTO commits (id, parent_ids, message, autor, timestamp, tree_hash, metadados)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
@@ -279,15 +313,15 @@ class GitLikeStore:
             metadados={"branch": "main"},
         )
         
-        self.con.execute(
+        self._get_connection().execute(
             "INSERT OR REPLACE INTO refs (name, commit_id) VALUES (?, ?)",
             ("refs/heads/main", commit_id),
         )
-        self.con.execute(
+        self._get_connection().execute(
             "INSERT OR REPLACE INTO refs (name, commit_id) VALUES (?, ?)",
             ("HEAD", commit_id),
         )
-        self.con.commit()
+        self._get_connection().commit()
         return commit_id
 
     def commit(
@@ -299,7 +333,7 @@ class GitLikeStore:
         """Cria commit com estado atual das notas."""
         tree_hash = self._construir_tree_atual()
         
-        head_ref = self.con.execute(
+        head_ref = self._get_connection().execute(
             "SELECT commit_id FROM refs WHERE name = ?", ("refs/heads/main",)
         ).fetchone()
         parent_ids = [head_ref[0]] if head_ref else []
@@ -312,15 +346,15 @@ class GitLikeStore:
             metadados=metadados or {"branch": "main"},
         )
         
-        self.con.execute(
+        self._get_connection().execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (commit_id, "refs/heads/main"),
         )
-        self.con.execute(
+        self._get_connection().execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (commit_id, "HEAD"),
         )
-        self.con.commit()
+        self._get_connection().commit()
         return commit_id
 
     def _construir_tree_atual(self) -> str:
@@ -351,11 +385,11 @@ class GitLikeStore:
 
     def _get_latest_commit_id(self) -> Optional[str]:
         """Retorna o ID do commit mais recente (HEAD)."""
-        row = self.con.execute(
+        row = self._get_connection().execute(
             "SELECT commit_id FROM refs WHERE name = ?", ("HEAD",)
         ).fetchone()
         if not row:
-            row = self.con.execute(
+            row = self._get_connection().execute(
                 "SELECT commit_id FROM refs WHERE name = ?", ("refs/heads/main",)
             ).fetchone()
         return row[0] if row else None
@@ -406,7 +440,7 @@ class GitLikeStore:
         query += " ORDER BY timestamp DESC LIMIT ?"
         params.append(limite)
         
-        rows = self.con.execute(query, params).fetchall()
+        rows = self._get_connection().execute(query, params).fetchall()
         
         return [
             {
@@ -423,12 +457,12 @@ class GitLikeStore:
 
     def checkout(self, ref: str) -> bool:
         """Faz checkout para commit/branch/tag."""
-        row = self.con.execute(
+        row = self._get_connection().execute(
             "SELECT commit_id FROM refs WHERE name = ?", (ref,)
         ).fetchone()
         
         if not row:
-            commit = self.con.execute(
+            commit = self._get_connection().execute(
                 "SELECT id FROM commits WHERE id LIKE ?", (ref + "%",)
             ).fetchone()
             if not commit:
@@ -438,11 +472,11 @@ class GitLikeStore:
             commit_id = row[0]
         
         # Atualiza HEAD
-        self.con.execute(
+        self._get_connection().execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (commit_id, "HEAD"),
         )
-        self.con.commit()
+        self._get_connection().commit()
         
         # Restaura arquivos do commit
         self._restaurar_tree(commit_id)
@@ -450,14 +484,14 @@ class GitLikeStore:
 
     def _restaurar_tree(self, commit_id: str) -> None:
         """Restaura arquivos de um commit."""
-        row = self.con.execute(
+        row = self._get_connection().execute(
             "SELECT tree_hash FROM commits WHERE id = ?", (commit_id,)
         ).fetchone()
         if not row:
             return
         
         tree_hash = row[0]
-        row = self.con.execute(
+        row = self._get_connection().execute(
             "SELECT entries FROM trees WHERE id = ?", (tree_hash,)
         ).fetchone()
         if not row:
@@ -466,7 +500,7 @@ class GitLikeStore:
         entries = json.loads(row[0])
         for entry in entries:
             if entry["tipo"] == "blob":
-                blob = self.con.execute(
+                blob = self._get_connection().execute(
                     "SELECT conteudo FROM blobs WHERE id = ?", (entry["hash"],)
                 ).fetchone()
                 if blob:
@@ -481,11 +515,11 @@ class GitLikeStore:
     def branch(self, nome: str, base: Optional[str] = None) -> str:
         if base is None:
             # Try HEAD first, then fall back to main
-            head = self.con.execute(
+            head = self._get_connection().execute(
                 "SELECT commit_id FROM refs WHERE name = ?", ("HEAD",)
             ).fetchone()
             if not head:
-                head = self.con.execute(
+                head = self._get_connection().execute(
                     "SELECT commit_id FROM refs WHERE name = ?", ("refs/heads/main",)
                 ).fetchone()
             if not head:
@@ -494,11 +528,11 @@ class GitLikeStore:
         else:
             # Normaliza o nome da base (ex: "main" -> "refs/heads/main")
             base_ref = base if base.startswith("refs/") else f"refs/heads/{base}"
-            row = self.con.execute(
+            row = self._get_connection().execute(
                 "SELECT commit_id FROM refs WHERE name = ?", (base_ref,)
             ).fetchone()
             if not row:
-                commit = self.con.execute(
+                commit = self._get_connection().execute(
                     "SELECT id FROM commits WHERE id LIKE ?", (base + "%",)
                 ).fetchone()
                 if not commit:
@@ -507,11 +541,11 @@ class GitLikeStore:
             else:
                 base_commit = row[0]
         
-        self.con.execute(
+        self._get_connection().execute(
             "INSERT INTO refs (name, commit_id) VALUES (?, ?)",
             (f"refs/heads/{nome}", base_commit),
         )
-        self.con.commit()
+        self._get_connection().commit()
         return f"refs/heads/{nome}"
 
     def merge(
@@ -523,14 +557,20 @@ class GitLikeStore:
         return {"status": "merged", "commit_id": ""}
 
     def close(self) -> None:
-        """Fecha a conexão com o banco de dados."""
-        if hasattr(self, 'con') and self.con:
-            self.con.close()
-            self.con = None  # type: ignore[assignment]
+        """Fecha todas as conexões rastreadas."""
+        for con in self._all_connections:
+            try:
+                con.close()
+            except Exception:
+                pass
+        self._all_connections.clear()
+        # Also close thread-local if exists
+        if hasattr(self._local, 'con') and self._local.con:
+            self._local.con = None
 
     def _seed_agentes_especializados(self) -> None:
         """Insere agentes especializados padrão se a tabela estiver vazia."""
-        count = self.con.execute("SELECT COUNT(*) FROM agentes_especializados").fetchone()[0]
+        count = self._get_connection().execute("SELECT COUNT(*) FROM agentes_especializados").fetchone()[0]
         if count > 0:
             return
         
@@ -617,13 +657,13 @@ class GitLikeStore:
         ]
         
         for agente in agentes_default:
-            self.con.execute(
+            self._get_connection().execute(
                 """INSERT INTO agentes_especializados 
                    (id, nome, descricao, capabilities, ativo) 
                    VALUES (?, ?, ?, ?, 1)""",
                 (agente["id"], agente["nome"], agente["descricao"], agente["capabilities"]),
             )
-        self.con.commit()
+        self._get_connection().commit()
 
     def __enter__(self) -> "GitLikeStore":
         return self
