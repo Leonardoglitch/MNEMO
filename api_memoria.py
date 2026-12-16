@@ -23,6 +23,7 @@ import json
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -153,8 +154,17 @@ class Servicos:
     # Lock apenas para operações de escrita (POST/PUT/DELETE que modificam estado).
     # Leituras (GET) não precisam de lock graças ao SQLite WAL mode.
     write_lock: Any = field(default_factory=threading.RLock)
+    # Pool dedicado para tarefas longas, separado do threadpool do Starlette.
+    # Assim as leituras (health, recall, git_log) nunca ficam presas atrás de
+    # retain_vault/refletir/agent_execute em background.
+    bg_executor: Any = field(default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="mnemo-bg"))
+
+    def submit_bg(self, func: Any, *args: Any, **kwargs: Any) -> Any:
+        """Submete uma tarefa longa ao pool dedicado (não usa o threadpool do Starlette)."""
+        return self.bg_executor.submit(func, *args, **kwargs)
 
     def fechar(self) -> None:
+        self.bg_executor.shutdown(wait=False, cancel_futures=True)
         self.indexador.fechar()
         if self.git:
             self.git.close()
@@ -452,7 +462,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"retain_vault_{int(time.time()*1000)}"
-            background_tasks.add_task(_retain_vault_bg)
+            s.submit_bg(_retain_vault_bg)
             return {"status": "started", "task_id": task_id, "message": "Retain vault iniciado em background"}
         
         # Modo síncrono (para compatibilidade com testes)
@@ -488,7 +498,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"retain_conversa_{int(time.time()*1000)}"
-            background_tasks.add_task(_retain_conversa_bg)
+            s.submit_bg(_retain_conversa_bg)
             return [{"status": "started", "task_id": task_id, "message": "Extração de memórias iniciada em background"}]
         
         # Modo síncrono (para compatibilidade com testes)
@@ -514,7 +524,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"refletir_{int(time.time()*1000)}"
-            background_tasks.add_task(_refletir_bg)
+            s.submit_bg(_refletir_bg)
             return [{"status": "started", "task_id": task_id, "message": "Reflexão iniciada em background"}]
         
         # Modo síncrono (para compatibilidade com testes)
@@ -873,7 +883,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                         )
                         s.git._get_connection().commit()
             
-            background_tasks.add_task(_execute_agent_bg)
+            s.submit_bg(_execute_agent_bg)
             return {"status": "started", "task_id": task_id, "message": f"Agente {agent_id} iniciado em background"}
         
         # Modo síncrono (padrão para compatibilidade)

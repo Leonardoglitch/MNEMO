@@ -43,3 +43,10 @@ check_db*.py
 **/.gitlike/*.db
 **/.gitlike/*.db-shm
 **/.gitlike/*.db-wal
+
+# Resultados e logs de testes de carga
+tests/load/results-*.json
+uvicorn.log
+uvicorn.err
+faultdump.txt
+serve_debug.py

@@ -13,8 +13,9 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .permissoes import Permissoes, PermissaoNegada
 
@@ -144,6 +145,79 @@ def extrair_frontmatter_campo(conteudo: str, campo: str) -> Optional[str]:
     return None
 
 
+class _MaterializedCursor:
+    """Cursor com resultados já lidos, para uso seguro fora do lock."""
+
+    def __init__(self, rows: List[Any], rowcount: int, lastrowid: Any) -> None:
+        self._rows = rows
+        self.rowcount = rowcount
+        self.lastrowid = lastrowid
+        self.description: Optional[Any] = None
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> List[Any]:
+        return list(self._rows)
+
+    def fetchmany(self, size: int = 1) -> List[Any]:
+        return self._rows[:size]
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def close(self) -> None:
+        pass
+
+
+class _ThreadSafeConnection:
+    """Proxy que serializa o acesso à ligação SQLite partilhada com um RLock.
+
+    `execute` materializa o cursor dentro do lock, para que chamadas como
+    `con.execute(...).fetchall()` em threads diferentes não disputem o cursor.
+    """
+
+    def __init__(self, con: sqlite3.Connection, lock: threading.RLock) -> None:
+        self._con = con
+        self._lock = lock
+
+    def execute(self, sql: str, params: Any = ()) -> _MaterializedCursor:
+        with self._lock:
+            cur = self._con.execute(sql, params)
+            rows = cur.fetchall()
+            result = _MaterializedCursor(rows, cur.rowcount, cur.lastrowid)
+            result.description = cur.description
+            cur.close()
+            return result
+
+    def executemany(self, sql: str, seq: Any) -> _MaterializedCursor:
+        with self._lock:
+            cur = self._con.executemany(sql, seq)
+            result = _MaterializedCursor([], cur.rowcount, cur.lastrowid)
+            cur.close()
+            return result
+
+    def executescript(self, script: str) -> None:
+        with self._lock:
+            self._con.executescript(script)
+
+    def commit(self) -> None:
+        with self._lock:
+            self._con.commit()
+
+    def rollback(self) -> None:
+        with self._lock:
+            self._con.rollback()
+
+    def close(self) -> None:
+        with self._lock:
+            self._con.close()
+
+    def __getattr__(self, name: str) -> Any:
+        # atributos como row_factory, total_changes, in_transaction
+        return getattr(self._con, name)
+
+
 class Indexador:
     def __init__(
         self,
@@ -157,10 +231,16 @@ class Indexador:
             Path(caminho_db) if caminho_db else perms.raiz / ".vault" / "index.db"
         )
         self.caminho_db.parent.mkdir(parents=True, exist_ok=True)
-        # check_same_thread=False: necessário na API (FastAPI corre handlers noutras threads).
-        # Quem partilha a ligação entre threads deve serializar o acesso (ver Servicos.lock).
-        self.con = sqlite3.connect(self.caminho_db, check_same_thread=check_same_thread)
-        self.con.executescript(_ESQUEMA)
+        # Uma única ligação partilhada (necessário para ":memory:" nos testes),
+        # protegida por RLock: sqlite3 com check_same_thread=False não é seguro
+        # para uso concorrente (InterfaceError sob carga). O wrapper abaixo
+        # serializa todas as operações e materializa os cursores dentro do lock.
+        self._lock = threading.RLock()
+        self._raw_con = sqlite3.connect(self.caminho_db, check_same_thread=check_same_thread)
+        self._raw_con.execute("PRAGMA journal_mode=WAL")
+        self._raw_con.execute("PRAGMA busy_timeout=5000")
+        self.con = _ThreadSafeConnection(self._raw_con, self._lock)
+        self._raw_con.executescript(_ESQUEMA)
         self._migrar_schema()
 
     def _migrar_schema(self) -> None:
