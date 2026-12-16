@@ -29,3 +29,17 @@ Thumbs.db
 
 # Pasta de staging temporária
 novosficheiros/
+
+# Planos de trabalho locais
+plan.md
+
+# Scripts temporários de debug BD
+check_db*.py
+
+# Artefactos de runtime SQLite
+*.db
+*.db-shm
+*.db-wal
+**/.gitlike/*.db
+**/.gitlike/*.db-shm
+**/.gitlike/*.db-wal

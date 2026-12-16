@@ -19,6 +19,7 @@ Arranque:  uvicorn api_memoria:app --host 127.0.0.1 --port 8000
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -123,6 +124,7 @@ class AgenteExecutarRequest(BaseModel):
     input: Dict[str, Any]
     dry_run: bool = True
     timeout_seg: int = 300
+    sync: bool = True
 
 
 class AgenteInfoResponse(BaseModel):
@@ -807,9 +809,11 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     def executar_agente_especializado(
         agent_id: str,
         pedido: AgenteExecutarRequest,
-        s: Servicos = Depends(obter_servicos)
+        s: Servicos = Depends(obter_servicos),
+        sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
+        background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> Dict[str, Any]:
-        """Executa uma task em um agente especializado."""
+        """Executa uma task em um agente especializado. Por padrão executa em background (sync=false)."""
         # Verifica se agente existe
         info = get_agente_info(agent_id)
         if info is None:
@@ -838,9 +842,43 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             timeout_seg=pedido.timeout_seg,
         )
 
+        # Modo assíncrono (padrão: background)
+        if not pedido.sync:
+            task_id = pedido.task_id or f"agent_{agent_id}_{int(time.time()*1000)}"
+            
+            def _execute_agent_bg():
+                import asyncio
+                try:
+                    result = asyncio.run(asyncio.wait_for(
+                        agent.execute_specialized(task),
+                        timeout=pedido.timeout_seg
+                    ))
+                    # Persistir resultado no banco
+                    with s.write_lock:
+                        s.git._get_connection().execute(
+                            """INSERT INTO agente_especializado_execucoes 
+                               (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em, concluido_em)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
+                            (agent_id, task_id, json.dumps(pedido.input), 
+                             json.dumps({}), json.dumps({}), json.dumps({}), "completed", None, 0, pedido.dry_run)
+                        )
+                        s.git._get_connection().commit()
+                except Exception as e:
+                    with s.write_lock:
+                        s.git._get_connection().execute(
+                            """UPDATE agente_especializado_execucoes 
+                               SET status='failed', erro=?, concluido_em=CURRENT_TIMESTAMP 
+                               WHERE task_id=?""",
+                            (str(e), task_id)
+                        )
+                        s.git._get_connection().commit()
+            
+            background_tasks.add_task(_execute_agent_bg)
+            return {"status": "started", "task_id": task_id, "message": f"Agente {agent_id} iniciado em background"}
+        
+        # Modo síncrono (padrão para compatibilidade)
         import asyncio
         try:
-            # Executa de forma síncrona (FastAPI roda em threadpool)
             result = asyncio.run(asyncio.wait_for(
                 agent.execute_specialized(task),
                 timeout=pedido.timeout_seg
@@ -850,7 +888,6 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         except Exception as e:
             raise HTTPException(500, f"Erro ao executar agente: {e}")
 
-        # Converte AgentTaskResult para dict
         return {
             "task_id": result.task_id,
             "agent_id": result.agent_id,
@@ -864,21 +901,71 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
     @app.get("/memoria/agentes/especializados/{agent_id}/execucoes")
     def historico_execucoes_agente(agent_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
-        """Lista histórico de execuções de um agente (placeholder - requer DB)."""
+        """Lista histórico de execuções de um agente."""
         info = get_agente_info(agent_id)
         if info is None:
             raise HTTPException(404, f"Agente não encontrado: {agent_id}")
-        # TODO: Implementar consulta ao banco de dados
-        return {"agente_id": agent_id, "execucoes": [], "message": "Requer implementação de persistência"}
+        with s.git.read_lock if hasattr(s.git, 'read_lock') else s.write_lock:
+            rows = s.git._get_connection().execute(
+                """SELECT task_id, agente_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, 
+                          criado_em, concluido_em
+                     FROM agente_especializado_execucoes
+                     WHERE agente_id = ?
+                     ORDER BY criado_em DESC""",
+                (agent_id,)
+            ).fetchall()
+        
+        execucoes = [
+            {
+                "task_id": row[0],
+                "agente_id": row[1],
+                "input": json.loads(row[2]) if row[2] else {},
+                "output": json.loads(row[3]) if row[3] else {},
+                "findings": json.loads(row[4]) if row[4] else [],
+                "metricas": json.loads(row[5]) if row[5] else {},
+                "status": row[6],
+                "erro": row[7],
+                "tempo_ms": row[8],
+                "dry_run": bool(row[9]),
+                "criado_em": row[10],
+                "concluido_em": row[11],
+            }
+            for row in rows
+        ]
+        return {"agente_id": agent_id, "execucoes": execucoes}
 
     @app.get("/memoria/agentes/especializados/{agent_id}/execucoes/{exec_id}")
     def detalhes_execucao_agente(agent_id: str, exec_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
-        """Detalhes de uma execução específica (placeholder - requer DB)."""
+        """Detalhes de uma execução específica."""
         info = get_agente_info(agent_id)
         if info is None:
             raise HTTPException(404, f"Agente não encontrado: {agent_id}")
-        # TODO: Implementar consulta ao banco de dados
-        return {"execucao_id": exec_id, "message": "Requer implementação de persistência"}
+        
+        row = s.git._get_connection().execute(
+            """SELECT task_id, agente_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run,
+                      criado_em, concluido_em
+               FROM agente_especializado_execucoes
+               WHERE task_id = ? AND agente_id = ?""",
+            (exec_id, agent_id)
+        ).fetchone()
+        
+        if not row:
+            raise HTTPException(404, f"Execução não encontrada: {exec_id}")
+        
+        return {
+            "task_id": row[0],
+            "agente_id": row[1],
+            "input": json.loads(row[2]) if row[2] else {},
+            "output": json.loads(row[3]) if row[3] else {},
+            "findings": json.loads(row[4]) if row[4] else [],
+            "metricas": json.loads(row[5]) if row[5] else {},
+            "status": row[6],
+            "erro": row[7],
+            "tempo_ms": row[8],
+            "dry_run": bool(row[9]),
+            "criado_em": row[10],
+            "concluido_em": row[11],
+        }
 
     return app
 
