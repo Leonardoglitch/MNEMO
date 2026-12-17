@@ -150,18 +150,28 @@ class _MaterializedCursor:
 
     def __init__(self, rows: List[Any], rowcount: int, lastrowid: Any) -> None:
         self._rows = rows
+        self._pos = 0
         self.rowcount = rowcount
         self.lastrowid = lastrowid
         self.description: Optional[Any] = None
 
     def fetchone(self) -> Any:
-        return self._rows[0] if self._rows else None
+        if self._pos >= len(self._rows):
+            return None
+        row = self._rows[self._pos]
+        self._pos += 1
+        return row
 
     def fetchall(self) -> List[Any]:
-        return list(self._rows)
+        restantes = self._rows[self._pos:]
+        self._pos = len(self._rows)
+        return list(restantes)
 
     def fetchmany(self, size: int = 1) -> List[Any]:
-        return self._rows[:size]
+        fim = min(self._pos + size, len(self._rows))
+        linhas = self._rows[self._pos:fim]
+        self._pos = fim
+        return list(linhas)
 
     def __iter__(self):
         return iter(self._rows)

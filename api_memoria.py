@@ -540,33 +540,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Confirma rascunhos pendentes, mudando status para 'ativo'."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
-        # Escrita rápida - usa write_lock
+        # Escrita rápida - usa write_lock e os serviços já inicializados
+        # (o vault é configurado por MNEMO_VAULT; nunca usar path fixo)
         with s.write_lock:
-            confirmados = 0
-            erros = []
-            for caminho in caminhos:
-                try:
-                    # Lê a nota atual
-                    conteudo = s.armazenamento.ler(caminho)
-                    # Atualiza status de rascunho para ativo
-                    linhas = conteudo.split("\n")
-                    novas_linhas = []
-                    for linha in linhas:
-                        if linha.strip() == "status: rascunho":
-                            novas_linhas.append("status: ativo")
-                        else:
-                            novas_linhas.append(linha)
-                    novo_conteudo = "\n".join(novas_linhas)
-                    s.armazenamento.editar(caminho, novo_conteudo)
-                    # Reindexa
-                    from mnemo.indexador import Indexador
-                    from mnemo import Permissoes
-                    idx = Indexador(Permissoes("vault-teste"))
-                    idx.atualizar_nota(caminho)
-                    confirmados += 1
-                except Exception as e:
-                    erros.append(f"{caminho}: {e}")
-            return {"confirmados": confirmados, "erros": erros}
+            return s.retain.confirmar_rascunhos(caminhos)
 
     @app.post("/memoria/rejeitar")
     def rejeitar_rascunhos(
@@ -575,19 +552,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Rejeita (apaga) rascunhos pendentes."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
-        # Escrita rápida - usa write_lock
+        # Escrita rápida - usa write_lock e os serviços já inicializados
+        # (o vault é configurado por MNEMO_VAULT; nunca usar path fixo)
         with s.write_lock:
-            rejeitados = 0
-            erros = []
-            for caminho in caminhos:
-                try:
-                    from mnemo.ferramentas import FerramentasVault
-                    with FerramentasVault("vault-teste") as ferramentas:
-                        ferramentas.executar("delete_note", {"caminho": caminho})
-                    rejeitados += 1
-                except Exception as e:
-                    erros.append(f"{caminho}: {e}")
-            return {"rejeitados": rejeitados, "erros": erros}
+            return s.retain.rejeitar_rascunhos(caminhos)
 
     @app.get("/memoria/stats")
     def stats(s: Servicos = Depends(obter_servicos)) -> Dict[str, int]:
@@ -675,7 +643,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Diff entre duas refs (commits, branches, tags)."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        with s.lock:
+        with s.write_lock:
             if pedido.semantico:
                 from mnemo.temporal import SemanticDiff
                 diff = SemanticDiff.diff("", "", "python", pedido.arquivo or "")
@@ -869,8 +837,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                             """INSERT INTO agente_especializado_execucoes 
                                (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em, concluido_em)
                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
-                            (agent_id, task_id, json.dumps(pedido.input), 
-                             json.dumps({}), json.dumps({}), json.dumps({}), "completed", None, 0, pedido.dry_run)
+                            (agent_id, task_id, json.dumps(pedido.input),
+                             json.dumps(result.output), json.dumps(result.findings),
+                             json.dumps(result.metricas), result.status, result.erro,
+                             result.tempo_ms, pedido.dry_run)
                         )
                         s.git._get_connection().commit()
                 except Exception as e:

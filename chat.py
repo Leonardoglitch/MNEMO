@@ -1299,7 +1299,7 @@ def main() -> None:
                     ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
                 continue
 
-            if texto == "/confirmar":
+            if texto.startswith("/confirmar"):
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                     continue
