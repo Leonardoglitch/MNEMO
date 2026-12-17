@@ -281,7 +281,7 @@ class CodeReviewerAgent(SpecializedAgent):
         if self.git_store:
             from mnemo.temporal import SemanticDiff
             try:
-                diff = SemanticDiff.diff("", "", "python", arquivo)
+                diff = SemanticDiff().diff("", "", "python", arquivo)
                 for mudanca in diff.mudancas:
                     if mudanca.tipo.value in ["MODIFICADO", "ADICIONADO"]:
                         finding = CodeFinding(

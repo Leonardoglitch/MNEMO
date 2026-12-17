@@ -368,14 +368,17 @@ class GitLikeStore:
                 if arquivo.is_file():
                     caminho_relativo = arquivo.relative_to(self.raiz)
                     try:
-                        conteudo = self.armazenamento.ler(str(caminho_relativo))
+                        # O armazenamento resolve caminhos relativos a notas/,
+                        # mas o nome no tree é relativo à raiz do vault.
+                        caminho_armazenamento = arquivo.relative_to(self.raiz / "notas")
+                        conteudo = self.armazenamento.ler(str(caminho_armazenamento))
                         blob_hash = self._criar_blob(conteudo.encode())
                         
                         entries.append({
                             "modo": "100644",
                             "tipo": "blob",
                             "hash": blob_hash,
-                            "nome": str(caminho_relativo),
+                            "nome": str(caminho_relativo).replace("\\", "/"),
                         })
                     except Exception:
                         # Ignorar arquivos que não podem ser lidos
@@ -507,6 +510,45 @@ class GitLikeStore:
                     caminho = self.raiz / entry["nome"]
                     caminho.parent.mkdir(parents=True, exist_ok=True)
                     caminho.write_bytes(blob[0])
+
+    def read_file(self, ref: str, caminho: str) -> Optional[bytes]:
+        """Lê o conteúdo de um ficheiro numa ref, sem restaurar para disco.
+
+        Resolve ref -> commit -> tree -> blob. Devolve None se a ref ou o
+        ficheiro não existirem nessa versão.
+        """
+        row = self._get_connection().execute(
+            "SELECT commit_id FROM refs WHERE name = ?", (ref,)
+        ).fetchone()
+        if row:
+            commit_id = row[0]
+        else:
+            commit = self._get_connection().execute(
+                "SELECT id FROM commits WHERE id LIKE ?", (ref + "%",)
+            ).fetchone()
+            if not commit:
+                return None
+            commit_id = commit[0]
+
+        tree = self._get_connection().execute(
+            "SELECT tree_hash FROM commits WHERE id = ?", (commit_id,)
+        ).fetchone()
+        if not tree:
+            return None
+
+        entries = self._get_connection().execute(
+            "SELECT entries FROM trees WHERE id = ?", (tree[0],)
+        ).fetchone()
+        if not entries:
+            return None
+
+        for entry in json.loads(entries[0]):
+            if entry.get("nome") == caminho and entry.get("tipo") == "blob":
+                blob = self._get_connection().execute(
+                    "SELECT conteudo FROM blobs WHERE id = ?", (entry["hash"],)
+                ).fetchone()
+                return bytes(blob[0]) if blob else None
+        return None
 
     def diff(self, ref1: str, ref2: str) -> List[Dict[str, Any]]:
         """Diff entre duas refs."""

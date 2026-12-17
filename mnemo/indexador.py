@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -253,6 +254,22 @@ class Indexador:
         self._raw_con.executescript(_ESQUEMA)
         self._migrar_schema()
 
+    @contextmanager
+    def transaction(self):
+        """Executa várias operações SQL como uma transação atómica.
+
+        Mantém o RLock during toda a sequência (RLock é reentrante, pelo que
+        as chamadas self.con.execute/commit dentro do bloco re-utilizam o lock),
+        impedindo que outra thread intercale operações entre statements.
+        """
+        with self._lock:
+            try:
+                yield self.con
+                self._raw_con.commit()
+            except Exception:
+                self._raw_con.rollback()
+                raise
+
     def _migrar_schema(self) -> None:
         """Adiciona colunas/tabelas em falta em bases de dados antigas."""
         # Adiciona coluna tags se não existir (migração v1 -> v2)
@@ -426,35 +443,37 @@ class Indexador:
             )
         }
         resumo: Dict[str, int] = {"novas": 0, "atualizadas": 0, "removidas": 0, "inalteradas": 0}
-        for rel, alvo in validas.items():
-            if rel not in existentes:
-                self._gravar(rel, alvo)
-                resumo["novas"] += 1
-            elif forcar or existentes[rel] != alvo.stat().st_mtime_ns:
-                self._gravar(rel, alvo)
-                resumo["atualizadas"] += 1
-            else:
-                resumo["inalteradas"] += 1
-        for rel in set(existentes) - set(validas):
-            self._remover(rel)
-            resumo["removidas"] += 1
-        self.con.commit()
+        # Transação atómica: o RLock fica preso durante todas as gravações,
+        # impedindo que leituras noutras threads vejam um estado intermédio.
+        with self.transaction():
+            for rel, alvo in validas.items():
+                if rel not in existentes:
+                    self._gravar(rel, alvo)
+                    resumo["novas"] += 1
+                elif forcar or existentes[rel] != alvo.stat().st_mtime_ns:
+                    self._gravar(rel, alvo)
+                    resumo["atualizadas"] += 1
+                else:
+                    resumo["inalteradas"] += 1
+            for rel in set(existentes) - set(validas):
+                self._remover(rel)
+                resumo["removidas"] += 1
         return resumo
 
     def atualizar_nota(self, caminho: str) -> None:
         """Reindexa uma nota (ou remove-a do índice se já não existir)."""
         alvo = self.perms.verificar(caminho)
         rel = self._rel(alvo)
-        if alvo.is_file():
-            self._gravar(rel, alvo)
-        else:
-            self._remover(rel)
-        self.con.commit()
+        with self.transaction():
+            if alvo.is_file():
+                self._gravar(rel, alvo)
+            else:
+                self._remover(rel)
 
     def remover_nota(self, caminho: str) -> None:
         alvo = self.perms.verificar(caminho)
-        self._remover(self._rel(alvo))
-        self.con.commit()
+        with self.transaction():
+            self._remover(self._rel(alvo))
 
     def pesquisar(self, consulta: str, limite: int = 10, tags: Optional[List[str]] = None, modo_tags: str = "all") -> List[Dict[str, object]]:
         """Devolve [{caminho, titulo, excerto, relevancia}], das mais relevantes.

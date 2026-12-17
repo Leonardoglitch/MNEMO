@@ -333,7 +333,10 @@ def main() -> None:
             sys.exit(1)
 
         mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
-        
+        # Mapa índice -> caminho dos últimos rascunhos criados (/memorizar, /refletir),
+        # para permitir /confirmar 1 ou /rejeitar 2.
+        rascunhos_por_indice: Dict[str, str] = {}
+
         # Contador de tokens (reset a cada conversa)
         token_counter = TokenCounter()
         
@@ -906,7 +909,7 @@ def main() -> None:
                             i += 1
                     
                     if semantico:
-                        diff = SemanticDiff.diff("", "", "python", arquivo or "")
+                        diff = SemanticDiff().diff("", "", "python", arquivo or "")
                         ui.console.print(f"[info]Diff semântico (AST):[/info]")
                         for m in diff.mudancas:
                             ui.console.print(f"  {m.tipo.value}: {m.nome} ({m.arquivo}:{m.linha_inicio}-{m.linha_fim})")
@@ -1252,15 +1255,23 @@ def main() -> None:
                     continue
                 ui.console.print(f"[info]Encontradas {len(propostas)} memórias candidatas:[/info]")
                 caminhos_criados = []
+                rascunhos_por_indice.clear()
                 for i, p in enumerate(propostas, 1):
                     status = f" (duplicado, score={p.score_duplicado:.2f})" if p.nota_existente_id else ""
                     ui.console.print(f"  {i}. [{p.tipo}] {p.titulo}{status}")
                     ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
                     if p.caminho:
                         caminhos_criados.append(p.caminho)
+                        rascunhos_por_indice[str(i)] = p.caminho
+                        ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
                 if ui.confirm("\nGravar estas memórias como rascunhos?"):
                     ui.console.print("[success]Memórias guardadas como rascunhos em notas/memoria/.[/success]")
-                    ui.console.print("[info]Use /confirmar para confirmar ou /rejeitar para apagar.[/info]")
+                    if caminhos_criados:
+                        ui.console.print("[info]Rascunhos criados:[/info]")
+                        for n, caminho in enumerate(caminhos_criados, 1):
+                            ui.console.print(f"  {n}. [path]{caminho}[/path]")
+                    ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
+                    ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
                 else:
                     # Apaga os rascunhos criados se o utilizador cancelar
                     for caminho in caminhos_criados:
@@ -1283,14 +1294,23 @@ def main() -> None:
                     ui.console.print("[muted]Nenhuma observação ou opinião para consolidar.[/muted]")
                     continue
                 ui.console.print(f"[info]Encontradas {len(propostas)} reflexões candidatas:[/info]")
+                rascunhos_por_indice.clear()
                 for i, p in enumerate(propostas, 1):
                     entidade_info = f" | entidade: {p.entidade}" if getattr(p, 'entidade', None) else ""
                     confianca_info = f" | confiança: {p.confianca:.2f}" if getattr(p, 'confianca', 0) > 0 else f" | confiança={p.score_duplicado:.2f}"
                     ui.console.print(f"  {i}. [observacao] {p.titulo}{entidade_info}{confianca_info}")
                     ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
+                    if p.caminho:
+                        rascunhos_por_indice[str(i)] = p.caminho
+                        ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
                 if ui.confirm("\nGravar estas reflexões como rascunhos?"):
                     ui.console.print("[success]Reflexões guardadas como rascunhos em notas/memoria/reflexao-*.md.[/success]")
-                    ui.console.print("[info]Use /confirmar <caminho> para confirmar ou /rejeitar <caminho> para apagar.[/info]")
+                    if rascunhos_por_indice:
+                        ui.console.print("[info]Rascunhos criados:[/info]")
+                        for n, caminho in rascunhos_por_indice.items():
+                            ui.console.print(f"  {n}. [path]{caminho}[/path]")
+                    ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
+                    ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
                 else:
                     # Apaga os rascunhos criados se o utilizador cancelar
                     for p in propostas:
@@ -1306,9 +1326,18 @@ def main() -> None:
                 assert retain is not None
                 parts = shlex.split(texto)
                 if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /confirmar <caminho1> [caminho2] ...")
+                    ui.console.print("[warning]Uso:[/warning] /confirmar <n> | /confirmar todos | /confirmar <caminho>")
                     continue
-                caminhos = parts[1:]
+                selecao = parts[1:]
+                if selecao == ["todos"]:
+                    caminhos = list(rascunhos_por_indice.values())
+                else:
+                    caminhos = [
+                        rascunhos_por_indice.get(item, item) for item in selecao
+                    ]
+                if not caminhos:
+                    ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
+                    continue
                 try:
                     resultado = retain.confirmar_rascunhos(caminhos)
                     ui.console.print(f"[success]{resultado['confirmados']} rascunhos confirmados.[/success]")
@@ -1326,9 +1355,18 @@ def main() -> None:
                 assert retain is not None
                 parts = shlex.split(texto)
                 if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /rejeitar <caminho1> [caminho2] ...")
+                    ui.console.print("[warning]Uso:[/warning] /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>")
                     continue
-                caminhos = parts[1:]
+                selecao = parts[1:]
+                if selecao == ["todos"]:
+                    caminhos = list(rascunhos_por_indice.values())
+                else:
+                    caminhos = [
+                        rascunhos_por_indice.get(item, item) for item in selecao
+                    ]
+                if not caminhos:
+                    ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
+                    continue
                 try:
                     resultado = retain.rejeitar_rascunhos(caminhos)
                     ui.console.print(f"[success]{resultado['rejeitados']} rascunhos rejeitados.[/success]")

@@ -39,6 +39,7 @@ from mnemo.memoria.esquema import incrementar_versao_vetores
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
 from mnemo.temporal import GitLikeStore
+from mnemo.tarefas import TaskManager
 from mnemo.agentes.especializados import (
     create_specialized_agent,
     AgentTask,
@@ -158,10 +159,26 @@ class Servicos:
     # Assim as leituras (health, recall, git_log) nunca ficam presas atrás de
     # retain_vault/refletir/agent_execute em background.
     bg_executor: Any = field(default_factory=lambda: ThreadPoolExecutor(max_workers=1, thread_name_prefix="mnemo-bg"))
+    task_manager: Any = field(default_factory=TaskManager)
 
-    def submit_bg(self, func: Any, *args: Any, **kwargs: Any) -> Any:
-        """Submete uma tarefa longa ao pool dedicado (não usa o threadpool do Starlette)."""
-        return self.bg_executor.submit(func, *args, **kwargs)
+    def submit_bg(
+        self,
+        func: Any,
+        *args: Any,
+        task_id: Optional[str] = None,
+        tipo: str = "background",
+        **kwargs: Any,
+    ) -> Any:
+        """Submete uma tarefa longa ao pool dedicado e regista o seu estado.
+
+        Não usa o threadpool do Starlette, para que leituras rápidas (health,
+        recall, git_log) nunca fiquem presas atrás de operações longas.
+        """
+        if task_id is None:
+            task_id = f"task_{int(time.time() * 1000)}"
+        return self.task_manager.submit(
+            self.bg_executor, task_id, tipo, func, *args, **kwargs
+        )
 
     def fechar(self) -> None:
         self.bg_executor.shutdown(wait=False, cancel_futures=True)
@@ -192,8 +209,14 @@ def construir_servicos(
     # O Recall usa o MESMO índice vetorial do Retain, para ver os vetores novos.
     recall = Recall(indexador, perms, provider, retain._indice_vetorial)
     
-    # GitLikeStore para versionamento temporal
-    git = GitLikeStore(Path(vault))
+    # GitLikeStore para versionamento temporal — usar os mesmos componentes do
+    # vault configurado, senão os commits ficam vazios (armazenamento global).
+    git = GitLikeStore(
+        Path(vault),
+        permissoes=perms,
+        armazenamento=armazenamento,
+        indexador=indexador,
+    )
     
     return Servicos(
         perms=perms,
@@ -462,7 +485,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"retain_vault_{int(time.time()*1000)}"
-            s.submit_bg(_retain_vault_bg)
+            s.submit_bg(_retain_vault_bg, task_id=task_id, tipo="retain_vault")
             return {"status": "started", "task_id": task_id, "message": "Retain vault iniciado em background"}
         
         # Modo síncrono (para compatibilidade com testes)
@@ -498,7 +521,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"retain_conversa_{int(time.time()*1000)}"
-            s.submit_bg(_retain_conversa_bg)
+            s.submit_bg(_retain_conversa_bg, task_id=task_id, tipo="retain_conversa")
             return [{"status": "started", "task_id": task_id, "message": "Extração de memórias iniciada em background"}]
         
         # Modo síncrono (para compatibilidade com testes)
@@ -524,7 +547,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         
         if not sync:
             task_id = f"refletir_{int(time.time()*1000)}"
-            s.submit_bg(_refletir_bg)
+            s.submit_bg(_refletir_bg, task_id=task_id, tipo="refletir")
             return [{"status": "started", "task_id": task_id, "message": "Reflexão iniciada em background"}]
         
         # Modo síncrono (para compatibilidade com testes)
@@ -623,6 +646,19 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             commit_id = s.git.commit(pedido.message, pedido.autor)
         return {"status": "committed", "commit_id": commit_id}
 
+    @app.get("/memoria/tasks")
+    def listar_tasks(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Lista todas as tarefas em background e os seus estados."""
+        return {"tasks": s.task_manager.list()}
+
+    @app.get("/memoria/tasks/{task_id}")
+    def detalhe_task(task_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+        """Consulta o estado/resultado de uma tarefa em background."""
+        tarefa = s.task_manager.get(task_id)
+        if tarefa is None:
+            raise HTTPException(404, f"Tarefa não encontrada: {task_id}")
+        return tarefa
+
     @app.get("/memoria/git/log")
     def git_log(
         s: Servicos = Depends(obter_servicos),
@@ -646,9 +682,27 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         with s.write_lock:
             if pedido.semantico:
                 from mnemo.temporal import SemanticDiff
-                diff = SemanticDiff.diff("", "", "python", pedido.arquivo or "")
-                # TODO: implementar diff semântico entre refs reais
-                return {"semantico": True, "diff": str(diff)}
+                arquivo = pedido.arquivo or ""
+                if not arquivo:
+                    raise HTTPException(
+                        400, "Diff semântico requer 'arquivo' (caminho no repositório)"
+                    )
+                antigo = s.git.read_file(pedido.ref1, arquivo)
+                novo = s.git.read_file(pedido.ref2, arquivo)
+                if antigo is None or novo is None:
+                    raise HTTPException(
+                        404,
+                        f"Ficheiro '{arquivo}' não encontrado numa das refs "
+                        f"({pedido.ref1}, {pedido.ref2})",
+                    )
+                linguagem = "python" if arquivo.endswith(".py") else "texto"
+                diff = SemanticDiff().diff(
+                    antigo.decode("utf-8", errors="replace"),
+                    novo.decode("utf-8", errors="replace"),
+                    linguagem,
+                    arquivo,
+                )
+                return {"semantico": True, "ref1": pedido.ref1, "ref2": pedido.ref2, "diff": str(diff)}
             else:
                 diff = s.git.diff(pedido.ref1, pedido.ref2)
         return {"ref1": pedido.ref1, "ref2": pedido.ref2, "diff": diff}
@@ -823,7 +877,20 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         # Modo assíncrono (padrão: background)
         if not pedido.sync:
             task_id = pedido.task_id or f"agent_{agent_id}_{int(time.time()*1000)}"
-            
+
+            # Regista a execução ANTES de a iniciar: assim uma falha antes do
+            # resultado também fica persistida como 'failed' (não UPDATE de linha
+            # inexistente).
+            with s.write_lock:
+                s.git._get_connection().execute(
+                    """INSERT INTO agente_especializado_execucoes
+                       (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em)
+                       VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, CURRENT_TIMESTAMP)""",
+                    (agent_id, task_id, json.dumps(pedido.input),
+                     json.dumps({}), json.dumps([]), json.dumps({}), pedido.dry_run)
+                )
+                s.git._get_connection().commit()
+
             def _execute_agent_bg():
                 import asyncio
                 try:
@@ -831,29 +898,32 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                         agent.execute_specialized(task),
                         timeout=pedido.timeout_seg
                     ))
-                    # Persistir resultado no banco
                     with s.write_lock:
                         s.git._get_connection().execute(
-                            """INSERT INTO agente_especializado_execucoes 
-                               (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em, concluido_em)
-                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""",
-                            (agent_id, task_id, json.dumps(pedido.input),
-                             json.dumps(result.output), json.dumps(result.findings),
+                            """UPDATE agente_especializado_execucoes SET
+                               output=?, findings=?, metricas=?, status=?, erro=?,
+                               tempo_ms=?, concluido_em=CURRENT_TIMESTAMP
+                               WHERE task_id=?""",
+                            (json.dumps(result.output), json.dumps(result.findings),
                              json.dumps(result.metricas), result.status, result.erro,
-                             result.tempo_ms, pedido.dry_run)
+                             result.tempo_ms, task_id)
                         )
                         s.git._get_connection().commit()
                 except Exception as e:
                     with s.write_lock:
                         s.git._get_connection().execute(
-                            """UPDATE agente_especializado_execucoes 
-                               SET status='failed', erro=?, concluido_em=CURRENT_TIMESTAMP 
+                            """UPDATE agente_especializado_execucoes
+                               SET status='failed', erro=?, concluido_em=CURRENT_TIMESTAMP
                                WHERE task_id=?""",
                             (str(e), task_id)
                         )
                         s.git._get_connection().commit()
-            
-            s.submit_bg(_execute_agent_bg)
+
+            s.submit_bg(
+                _execute_agent_bg,
+                task_id=task_id,
+                tipo=f"agent:{agent_id}",
+            )
             return {"status": "started", "task_id": task_id, "message": f"Agente {agent_id} iniciado em background"}
         
         # Modo síncrono (padrão para compatibilidade)
