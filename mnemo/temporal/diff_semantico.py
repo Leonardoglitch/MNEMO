@@ -151,7 +151,7 @@ class SemanticDiff:
                     tipo=TipoMudanca.ADICIONADO,
                     node_type=novo.get("tipo", "unknown"),
                     nome=nome,
-                    arquivo="",
+                    arquivo=arquivo,
                     linha_inicio=novo.get("linha_inicio", 0),
                     linha_fim=novo.get("linha_fim", 0),
                     codigo_novo=novo.get("codigo", ""),
@@ -163,7 +163,7 @@ class SemanticDiff:
                     tipo=TipoMudanca.REMOVIDO,
                     node_type=antigo.get("tipo", "unknown"),
                     nome=nome,
-                    arquivo="",
+                    arquivo=arquivo,
                     linha_inicio=antigo.get("linha_inicio", 0),
                     linha_fim=antigo.get("linha_fim", 0),
                     codigo_antigo=antigo.get("codigo", ""),
@@ -176,7 +176,7 @@ class SemanticDiff:
                         tipo=TipoMudanca.MODIFICADO,
                         node_type=novo.get("tipo", antigo.get("tipo", "unknown")),
                         nome=nome,
-                        arquivo="",
+                        arquivo=arquivo,
                         linha_inicio=novo.get("linha_inicio", antigo.get("linha_inicio", 0)),
                         linha_fim=novo.get("linha_fim", antigo.get("linha_fim", 0)),
                         codigo_antigo=antigo.get("codigo", ""),
@@ -188,9 +188,10 @@ class SemanticDiff:
 
     def _simbolos_diferentes(self, a: Dict[str, Any], b: Dict[str, Any]) -> bool:
         """Verifica se dois símbolos são diferentes."""
-        for campo in ["tipo", "linha_inicio", "linha_fim"]:
-            if a.get(campo) != b.get(campo):
-                return True
+        # Números de linha não indicam mudança semântica: inserir linhas acima
+        # de um símbolo não altera o seu comportamento.
+        if a.get("tipo") != b.get("tipo"):
+            return True
         if "codigo" in a and "codigo" in b:
             if a["codigo"] != b["codigo"]:
                 return True

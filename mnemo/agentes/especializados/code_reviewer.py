@@ -195,14 +195,25 @@ class CodeReviewerAgent(SpecializedAgent):
         }
 
         try:
-            # Se tem PR, obtém diff via git_store
+            # Se tem PR, obtém diff real via git_store e analisa o conteúdo novo.
             if pr_id and self.git_store:
-                diff = self.git_store.diff(base_ref, head_ref)
-                arquivos_diff = self._parse_diff_files(diff)
-                for arq in arquivos_diff:
-                    findings = await self._revisar_arquivo(arq, focus)
-                    all_findings.extend(findings)
+                alteracoes = self.git_store.diff(base_ref, head_ref)
+                for alt in alteracoes:
+                    arquivo_diff = alt.get("path", "")
+                    conteudo_novo = alt.get("conteudo_novo") or ""
+                    if not arquivo_diff or not conteudo_novo:
+                        continue
+                    if arquivo_diff.endswith((".py", ".js", ".ts", ".jsx", ".tsx")):
+                        findings = await self._revisar_arquivo(
+                            arquivo_diff, focus, conteudo_antigo=alt.get("conteudo_antigo") or ""
+                        )
+                        all_findings.extend(findings)
+                    else:
+                        all_findings.extend(
+                            self._analisar_codigo(arquivo_diff, conteudo_novo, focus)
+                        )
                     metricas["arquivos_revisados"] += 1
+                    metricas["linhas_analisadas"] += len(conteudo_novo.splitlines())
 
             # Se tem lista de arquivos explícita
             for arquivo_path in arquivos:
@@ -264,41 +275,64 @@ class CodeReviewerAgent(SpecializedAgent):
                 tempo_ms=tempo_ms,
             )
 
-    def _parse_diff_files(self, diff: str) -> List[str]:
-        """Extrai arquivos modificados do diff."""
-        arquivos = []
-        for line in diff.splitlines():
-            if line.startswith("+++ ") or line.startswith("--- "):
-                path = line[4:].strip()
-                if path != "/dev/null" and not path.startswith("a/") and not path.startswith("b/"):
-                    arquivos.append(path)
-        return list(set(arquivos))
+    def _parse_diff_files(self, diff: Any) -> List[str]:
+        """Extrai caminhos de uma lista de alterações (contrato GitLikeStore.diff)."""
+        if isinstance(diff, list):
+            return [alt["path"] for alt in diff if isinstance(alt, dict) and alt.get("path")]
+        if isinstance(diff, str):
+            # Compatibilidade com diffs unificados em texto.
+            return [
+                line[4:].strip() for line in diff.splitlines()
+                if line.startswith(("+++ ", "--- "))
+                and line[4:].strip() not in ("/dev/null", "")
+                and not line[4:].strip().startswith(("a/", "b/"))
+            ]
+        return []
 
-    async def _revisar_arquivo(self, arquivo: str, focus: List[str]) -> List[CodeFinding]:
-        """Revisa um arquivo usando diff semântico."""
-        findings = []
-        
-        if self.git_store:
-            from mnemo.temporal import SemanticDiff
-            try:
-                diff = SemanticDiff().diff("", "", "python", arquivo)
-                for mudanca in diff.mudancas:
-                    if mudanca.tipo.value in ["MODIFICADO", "ADICIONADO"]:
-                        finding = CodeFinding(
-                            arquivo=arquivo,
-                            linha_inicio=mudanca.linha_inicio,
-                            linha_fim=mudanca.linha_fim,
-                            severidade="info",
-                            categoria="architecture",
-                            mensagem=f"Mudança semântica: {mudanca.descricao}",
-                            sugestao="Revise a mudança",
-                            confianca=0.8,
-                            regra_id="semantic_diff",
-                            codigo_trecho=mudanca.codigo_novo or "",
-                        )
-                        findings.append(finding)
-            except Exception:
-                pass
+    async def _revisar_arquivo(
+        self,
+        arquivo: str,
+        focus: List[str],
+        conteudo_antigo: str = "",
+        conteudo_novo: str = "",
+    ) -> List[CodeFinding]:
+        """Revisa um arquivo usando diff semântico com conteúdos reais."""
+        findings: List[CodeFinding] = []
+        if not conteudo_antigo and not conteudo_novo:
+            return findings
+
+        from mnemo.temporal import SemanticDiff
+        from mnemo.temporal.diff_service import linguagem_por_extensao
+        try:
+            linguagem = linguagem_por_extensao(arquivo)
+            diff = SemanticDiff().diff(conteudo_antigo, conteudo_novo, linguagem, arquivo)
+            for mudanca in diff.mudancas:
+                finding = CodeFinding(
+                    arquivo=arquivo,
+                    linha_inicio=mudanca.linha_inicio,
+                    linha_fim=mudanca.linha_fim,
+                    severidade="info",
+                    categoria="architecture",
+                    mensagem=f"Mudança semântica: {mudanca.descricao}",
+                    sugestao="Revise a mudança",
+                    confianca=0.8,
+                    regra_id="semantic_diff",
+                    codigo_trecho=mudanca.codigo_novo or "",
+                )
+                findings.append(finding)
+        except Exception as exc:
+            finding = CodeFinding(
+                arquivo=arquivo,
+                linha_inicio=1,
+                linha_fim=1,
+                severidade="info",
+                categoria="architecture",
+                mensagem=f"Não foi possível analisar semanticamente: {exc}",
+                sugestao="Revise manualmente",
+                confianca=0.5,
+                regra_id="semantic_diff_erro",
+            )
+            findings.append(finding)
 
         return findings
 

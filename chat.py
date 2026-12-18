@@ -36,7 +36,7 @@ from mnemo.memoria import (
     NvidiaEmbeddings, IndiceVetorial,
     estimar_tokens,
 )
-from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, SemanticDiff, MergeStrategy
+from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
     create_specialized_agent,
     AgentTask,
@@ -909,18 +909,34 @@ def main() -> None:
                             i += 1
                     
                     if semantico:
-                        diff = SemanticDiff().diff("", "", "python", arquivo or "")
-                        ui.console.print(f"[info]Diff semântico (AST):[/info]")
-                        for m in diff.mudancas:
-                            ui.console.print(f"  {m.tipo.value}: {m.nome} ({m.arquivo}:{m.linha_inicio}-{m.linha_fim})")
-                            if m.codigo_antigo:
-                                ui.console.print(f"    - {m.codigo_antigo[:80]}")
-                            if m.codigo_novo:
-                                ui.console.print(f"    + {m.codigo_novo[:80]}")
+                        if not arquivo:
+                            ui.console.print("[warning]--semantico requer --arquivo <path>.[/warning]")
+                            continue
+                        from mnemo.temporal.diff_service import diff_semantico_entre_refs
+                        try:
+                            resultado = diff_semantico_entre_refs(
+                                git_store, ref1, ref2, arquivo
+                            )
+                        except ValueError as exc:
+                            ui.console.print(f"[error]{exc}[/error]")
+                            continue
+                        ui.console.print(f"[info]Diff semântico ({resultado['linguagem']}):[/info]")
+                        for m in resultado["mudancas"]:
+                            ui.console.print(
+                                f"  {m['tipo'].value}: {m['nome']} "
+                                f"({m['arquivo']}:{m['linha_inicio']}-{m['linha_fim']})"
+                            )
+                            if m.get("codigo_antigo"):
+                                ui.console.print(f"    - {m['codigo_antigo'][:80]}")
+                            if m.get("codigo_novo"):
+                                ui.console.print(f"    + {m['codigo_novo'][:80]}")
                     else:
-                        diff = git_store.diff(ref1, ref2)
+                        alteracoes = git_store.diff(ref1, ref2)
                         ui.console.print(f"[info]Diff {ref1}..{ref2}:[/info]")
-                        ui.console.print(diff)
+                        for alt in alteracoes:
+                            ui.console.print(f"  {alt['status']}: {alt['path']}")
+                            if alt.get("patch"):
+                                ui.console.print(alt["patch"])
                     continue
                 
                 elif sub == "branch":
@@ -1276,6 +1292,7 @@ def main() -> None:
                     # Apaga os rascunhos criados se o utilizador cancelar
                     for caminho in caminhos_criados:
                         retain.apagar_rascunho(caminho)
+                    rascunhos_por_indice.clear()
                     ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
                 continue
 
@@ -1316,6 +1333,7 @@ def main() -> None:
                     for p in propostas:
                         if p.caminho:
                             retain.apagar_rascunho(p.caminho)
+                    rascunhos_por_indice.clear()
                     ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
                 continue
 
@@ -1344,6 +1362,12 @@ def main() -> None:
                     if resultado['erros']:
                         for erro in resultado['erros']:
                             ui.console.print(f"[error]{erro}[/error]")
+                    # Limpa apenas os confirmados com sucesso; mantém os que falharam.
+                    for caminho in caminhos:
+                        if caminho not in resultado.get('erros', []):
+                            para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
+                            for n in para_remover:
+                                del rascunhos_por_indice[n]
                 except Exception as e:
                     ui.console.print(f"[error]Erro ao confirmar: {e}[/error]")
                 continue
@@ -1373,6 +1397,12 @@ def main() -> None:
                     if resultado['erros']:
                         for erro in resultado['erros']:
                             ui.console.print(f"[error]{erro}[/error]")
+                    # Limpa os rejeitados com sucesso; os que falharam mantêm-se.
+                    for caminho in caminhos:
+                        if caminho not in resultado.get('erros', []):
+                            para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
+                            for n in para_remover:
+                                del rascunhos_por_indice[n]
                 except Exception as e:
                     ui.console.print(f"[error]Erro ao rejeitar: {e}[/error]")
                 continue
