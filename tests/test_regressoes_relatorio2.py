@@ -108,8 +108,13 @@ def test_git_read_file_e_diff_semantico(client: TestClient, servicos: Servicos) 
         json={"ref1": c1, "ref2": c2, "semantico": True, "arquivo": "notas/cafe.md"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["semantico"] is True
-    assert "acucar" in r.json()["diff"] or "modific" in r.json()["diff"].lower()
+    dados = r.json()
+    assert dados["semantico"] is True
+    assert dados["arquivo"] == "notas/cafe.md"
+    # O conteúdo real das duas versões chegou ao SemanticDiff.
+    mudancas = dados["mudancas"]
+    assert any("acucar" in str(m.get("codigo_novo", "")) for m in mudancas) or \
+           any("acucar" in str(m.get("codigo_antigo", "")) for m in mudancas)
 
 
 # --- Fix E: registo de falhas BG ----------------------------------------

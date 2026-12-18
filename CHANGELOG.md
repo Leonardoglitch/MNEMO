@@ -32,6 +32,20 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 - Filtros de data no histórico com fallback para mtime
 - Autocomplete respeita apenas pastas permitidas
 
+### Auditoria 2026-12-17 (Git Temporal, tarefas e consistência)
+- `GitLikeStore`: estado de HEAD persistente (`repo_state`) com branch ativa e detached HEAD; `commit()` atualiza apenas a branch correta; `checkout()` normaliza refs, deteta alterações locais e restaura exatamente o snapshot (cria/modifica/remove ficheiros versionados, preserva não versionados e protege paths)
+- `init()` cria commit do estado real; snapshot usa bytes reais do working tree
+- `diff()` real com contrato único `{"files": [{path, status, patch, ...}]}`; `read_file()` resolve refs canonicamente
+- `merge()` real de três vias com ancestral comum, fast-forward (`merged_ff`) e deteção de conflitos (sem commit falso)
+- `BranchManager`: listagem/eliminação reais de branches, merge delegado, rebase e cherry-pick que recriam commits
+- `TimeTravel`: `history`, `blame`, `bisect`, `diff_temporal` e `restore_file` reais; erros explícitos em vez de sucessos falsos
+- `SemanticDiff`: `diff_service.py` centraliza leitura de conteúdos reais e deteção de linguagem por extensão; API, TUI e Code Reviewer sem chamadas com strings vazias; corrigido `arquivo` vazio e falsos positivos por número de linha
+- `TaskManager`: persistência SQLite, UUIDs, limites de fila, cancelamento, estados `cancelled/interrupted`, transições válidas e shutdown gracioso
+- API: argumentos nomeados no merge, rebase real, códigos HTTP corretos (400/404/409) em checkout/merge/rebase/time-travel; validação de paths em confirmar/rejeitar
+- SQLite: `/memoria/limpar` e `/memoria/stats` usam transações atómicas com snapshot coerente
+- TUI: seleção estável de rascunhos por número com limpeza após confirmar/rejeitar/cancelar
+- Testes: `tests/test_fases_auditoria.py` com 20 testes de regressão; total 268 testes aprovados
+
 ## [1.0.0] - 2026-09-20
 
 ### Adicionado

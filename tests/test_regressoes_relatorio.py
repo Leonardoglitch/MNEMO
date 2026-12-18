@@ -61,9 +61,14 @@ def test_git_diff_nao_devolve_500(client: TestClient, servicos: Servicos) -> Non
     assert not hasattr(servicos, "lock"), "Servicos não deve ter 'lock'"
     assert hasattr(servicos, "write_lock"), "Servicos deve ter 'write_lock'"
 
+    # Inicializa o repositório (sem commits, HEAD não resolve).
+    assert servicos.git is not None
+    with servicos.write_lock:
+        servicos.git.init()
     r = client.post("/memoria/git/diff", json={"ref1": "HEAD", "ref2": "HEAD", "semantico": False})
     assert r.status_code == 200, r.text
-    assert "diff" in r.json()
+    assert "files" in r.json()
+    assert r.json()["files"] == []  # refs iguais não têm alterações
 
 
 # --- Fix 2 ---------------------------------------------------------------
