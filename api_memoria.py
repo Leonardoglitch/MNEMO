@@ -28,6 +28,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
+from uuid import uuid4
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -81,11 +82,13 @@ class GitBranchRequest(BaseModel):
 
 class GitCheckoutRequest(BaseModel):
     ref: str
+    force: bool = False
 
 
 class GitMergeRequest(BaseModel):
     branch: str
-    strategy: str = "AUTO"  # AUTO, FAST_FORWARD, NO_FF, SQUASH, REBASE
+    target_branch: str = "main"
+    strategy: str = "auto"  # auto, ff, no_ff, squash, rebase
 
 
 class GitLogRequest(BaseModel):
@@ -174,14 +177,17 @@ class Servicos:
         Não usa o threadpool do Starlette, para que leituras rápidas (health,
         recall, git_log) nunca fiquem presas atrás de operações longas.
         """
-        if task_id is None:
-            task_id = f"task_{int(time.time() * 1000)}"
+        # ID gerado pelo TaskManager com UUID quando não fornecido.
         return self.task_manager.submit(
-            self.bg_executor, task_id, tipo, func, *args, **kwargs
+            self.bg_executor, func, *args, task_id=task_id, tipo=tipo, **kwargs
         )
 
     def fechar(self) -> None:
-        self.bg_executor.shutdown(wait=False, cancel_futures=True)
+        # 1-4: impedir novas tarefas, esperar pelas ativas, marcar interrompidas.
+        self.task_manager.shutdown(timeout=30.0)
+        # 5: encerrar o executor só depois de nenhum worker usar ligações.
+        self.bg_executor.shutdown(wait=True, cancel_futures=False)
+        # 6-8: fechar recursos.
         self.indexador.fechar()
         if self.git:
             self.git.close()
@@ -218,6 +224,17 @@ def construir_servicos(
         indexador=indexador,
     )
     
+    # Gestor de tarefas persistente: usa a BD do vault em produção; em testes
+    # com ':memory:' partilha a mesma memória via URI.
+    if caminho_db == ":memory:":
+        tarefas_db = None  # gestor apenas em memória (sem persistência entre processos)
+    else:
+        pasta_vault = Path(vault) / ".vault"
+        pasta_vault.mkdir(parents=True, exist_ok=True)
+        tarefas_db = str(pasta_vault / "tarefas.db")
+    from mnemo.tarefas import TaskManager
+    task_manager = TaskManager(db_path=tarefas_db)
+
     return Servicos(
         perms=perms,
         indexador=indexador,
@@ -228,6 +245,7 @@ def construir_servicos(
         reflect=Reflect(),
         cliente_llm=cliente_llm,
         git=git,
+        task_manager=task_manager,
     )
 
 
@@ -484,7 +502,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             }
         
         if not sync:
-            task_id = f"retain_vault_{int(time.time()*1000)}"
+            task_id = str(uuid4())
             s.submit_bg(_retain_vault_bg, task_id=task_id, tipo="retain_vault")
             return {"status": "started", "task_id": task_id, "message": "Retain vault iniciado em background"}
         
@@ -520,7 +538,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             return [_proposta_dict(p) for p in propostas]
         
         if not sync:
-            task_id = f"retain_conversa_{int(time.time()*1000)}"
+            task_id = str(uuid4())
             s.submit_bg(_retain_conversa_bg, task_id=task_id, tipo="retain_conversa")
             return [{"status": "started", "task_id": task_id, "message": "Extração de memórias iniciada em background"}]
         
@@ -546,7 +564,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             return [_proposta_dict(p) for p in propostas]
         
         if not sync:
-            task_id = f"refletir_{int(time.time()*1000)}"
+            task_id = str(uuid4())
             s.submit_bg(_refletir_bg, task_id=task_id, tipo="refletir")
             return [{"status": "started", "task_id": task_id, "message": "Reflexão iniciada em background"}]
         
@@ -563,6 +581,11 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Confirma rascunhos pendentes, mudando status para 'ativo'."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
+        for caminho in caminhos:
+            try:
+                s.perms.verificar(caminho)
+            except Exception as exc:
+                raise HTTPException(400, f"Caminho inválido '{caminho}': {exc}")
         # Escrita rápida - usa write_lock e os serviços já inicializados
         # (o vault é configurado por MNEMO_VAULT; nunca usar path fixo)
         with s.write_lock:
@@ -575,6 +598,11 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Rejeita (apaga) rascunhos pendentes."""
         if s.retain is None:
             raise HTTPException(503, "Memória não inicializada")
+        for caminho in caminhos:
+            try:
+                s.perms.verificar(caminho)
+            except Exception as exc:
+                raise HTTPException(400, f"Caminho inválido '{caminho}': {exc}")
         # Escrita rápida - usa write_lock e os serviços já inicializados
         # (o vault é configurado por MNEMO_VAULT; nunca usar path fixo)
         with s.write_lock:
@@ -582,39 +610,40 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
     @app.get("/memoria/stats")
     def stats(s: Servicos = Depends(obter_servicos)) -> Dict[str, int]:
-        """Estatísticas do índice de memória."""
-        # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
-        con = s.indexador.con
-        return {
-            "total_notas": con.execute("SELECT COUNT(*) FROM notas").fetchone()[0],
-            "total_trechos": con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0],
-            "total_vetores": con.execute(
-                "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
-                (s.provider.modelo, s.provider.dim),
-            ).fetchone()[0],
-        }
+        """Estatísticas coerentes: todas as contagens no mesmo snapshot."""
+        # A transação de leitura mantém o lock durante as três contagens,
+        # evitando combinar valores de momentos diferentes.
+        with s.indexador.transaction() as con:
+            return {
+                "total_notas": con.execute("SELECT COUNT(*) FROM notas").fetchone()[0],
+                "total_trechos": con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0],
+                "total_vetores": con.execute(
+                    "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
+                    (s.provider.modelo, s.provider.dim),
+                ).fetchone()[0],
+            }
 
     @app.post("/memoria/limpar")
     def limpar_memoria(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Limpa vetores, trechos, FTS por trechos e as notas memoria/ do índice."""
-        # Escrita - usa write_lock
-        with s.write_lock:
-            con = s.indexador.con
-            try:
+        # Uma única transação atómica cobre todas as tabelas relacionadas.
+        try:
+            with s.indexador.transaction() as con:
                 con.execute("DELETE FROM vetores")
                 con.execute("DELETE FROM trechos_fts")
                 con.execute("DELETE FROM trechos")
                 con.execute("DELETE FROM notas WHERE caminho LIKE 'memoria/%'")
-                # Sem isto, o próximo retain veria as notas como "inalteradas" e não reconstruía nada.
+                # Sem isto, o próximo retain veria as notas como "inalteradas".
                 con.execute("UPDATE notas SET trechos_md5 = NULL")
-                con.commit()
-            except Exception as e:
-                con.rollback()
-                raise HTTPException(500, f"Erro ao limpar memória: {e}")
-            # O índice vetorial em memória também tem de ser reposto.
-            incrementar_versao_vetores(con)
-            s.retain._indice_vetorial.invalidar()
-            s.retain._indice_carregado = False
+                # meta_set não faz commit: mantém tudo na mesma transação.
+                from mnemo.memoria.esquema import meta_get, meta_set
+                versao = int(meta_get(con, "versao_vetores") or "0") + 1
+                meta_set(con, "versao_vetores", str(versao))
+        except Exception as e:
+            raise HTTPException(500, f"Erro ao limpar memória: {e}")
+        # O índice vetorial em memória é reposto depois do commit.
+        s.retain._indice_vetorial.invalidar()
+        s.retain._indice_carregado = False
         return {"sucesso": True, "mensagem": "Memória limpa completamente"}
 
     @app.get("/health")
@@ -679,33 +708,25 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Diff entre duas refs (commits, branches, tags)."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
+        from mnemo.temporal.diff_service import diff_semantico_entre_refs
         with s.write_lock:
             if pedido.semantico:
-                from mnemo.temporal import SemanticDiff
                 arquivo = pedido.arquivo or ""
                 if not arquivo:
                     raise HTTPException(
                         400, "Diff semântico requer 'arquivo' (caminho no repositório)"
                     )
-                antigo = s.git.read_file(pedido.ref1, arquivo)
-                novo = s.git.read_file(pedido.ref2, arquivo)
-                if antigo is None or novo is None:
-                    raise HTTPException(
-                        404,
-                        f"Ficheiro '{arquivo}' não encontrado numa das refs "
-                        f"({pedido.ref1}, {pedido.ref2})",
+                try:
+                    return diff_semantico_entre_refs(
+                        s.git, pedido.ref1, pedido.ref2, arquivo
                     )
-                linguagem = "python" if arquivo.endswith(".py") else "texto"
-                diff = SemanticDiff().diff(
-                    antigo.decode("utf-8", errors="replace"),
-                    novo.decode("utf-8", errors="replace"),
-                    linguagem,
-                    arquivo,
-                )
-                return {"semantico": True, "ref1": pedido.ref1, "ref2": pedido.ref2, "diff": str(diff)}
-            else:
-                diff = s.git.diff(pedido.ref1, pedido.ref2)
-        return {"ref1": pedido.ref1, "ref2": pedido.ref2, "diff": diff}
+                except ValueError as exc:
+                    raise HTTPException(404, str(exc))
+            try:
+                alteracoes = s.git.diff(pedido.ref1, pedido.ref2)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        return {"ref1": pedido.ref1, "ref2": pedido.ref2, "files": alteracoes}
 
     @app.post("/memoria/git/branch")
     def git_branch(pedido: GitBranchRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
@@ -724,17 +745,33 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             raise HTTPException(503, "GitLikeStore não inicializado")
         # Escrita - usa write_lock (muda estado do HEAD)
         with s.write_lock:
-            s.git.checkout(pedido.ref)
-        return {"status": "checked_out", "ref": pedido.ref}
+            try:
+                sucesso = s.git.checkout(pedido.ref, force=pedido.force)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+        if not sucesso:
+            raise HTTPException(404, f"Ref não encontrada: {pedido.ref}")
+        return {"status": "checked_out", "ref": pedido.ref, "estado": s.git.head_state()}
 
     @app.post("/memoria/git/merge")
     def git_merge(pedido: GitMergeRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Merge de uma branch na branch atual."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        # Escrita - usa write_lock
+        # Escrita - usa write_lock; argumentos nomeados (strategy NÃO é target).
         with s.write_lock:
-            resultado = s.git.merge(pedido.branch, pedido.strategy)
+            try:
+                resultado = s.git.merge(
+                    source_branch=pedido.branch,
+                    target_branch=pedido.target_branch,
+                    strategy=pedido.strategy,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        if resultado.get("status") == "conflict":
+            raise HTTPException(409, resultado)
+        if resultado.get("commit_id") is None and resultado.get("status") not in {"up_to_date"}:
+            raise HTTPException(500, resultado)
         return resultado
 
     @app.post("/memoria/git/rebase")
@@ -742,11 +779,19 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         """Rebase da branch atual sobre outra."""
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
-        # Escrita - usa write_lock
+        # Escrita - usa write_lock; rebase é operação própria (não merge falso).
+        from mnemo.temporal import BranchManager
         with s.write_lock:
-            # TODO: implementar rebase real no BranchManager
-            resultado = s.git.merge(pedido.branch, "REBASE")
-        return {"status": "rebased", "branch": pedido.branch, **resultado}
+            bm = BranchManager(s.git)
+            sucesso = bm.rebase(pedido.branch, pedido.target_branch)
+        if not sucesso:
+            raise HTTPException(409, "Rebase falhou (branch inválida ou sem ancestral comum)")
+        return {
+            "status": "rebased",
+            "branch": pedido.branch,
+            "onto": pedido.target_branch,
+            "commit_id": s.git.resolve_ref(pedido.branch),
+        }
 
     @app.post("/memoria/git/time-travel")
     def git_time_travel(pedido: GitTimeTravelRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
@@ -766,12 +811,14 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         with s.write_lock:
             tt = TimeTravel(s.git)
             if pedido.acao == "checkout":
-                tt.checkout(pedido.ref)
-                return {"status": "time_traveled", "ref": pedido.ref, "modo": "detached" if len(pedido.ref) >= 7 else "attached"}
+                if not tt.checkout(pedido.ref):
+                    raise HTTPException(404, f"Ref não encontrada: {pedido.ref}")
+                return {"status": "time_traveled", "ref": pedido.ref, "estado": s.git.head_state()}
             elif pedido.acao == "restore_file":
                 if not pedido.arquivo:
                     raise HTTPException(400, "arquivo obrigatório para restore_file")
-                tt.restore_file(pedido.arquivo, pedido.ref)
+                if not tt.restore_file(pedido.arquivo, pedido.ref):
+                    raise HTTPException(404, "Ficheiro não restaurado (ref ou caminho inválido)")
                 return {"status": "restored", "arquivo": pedido.arquivo, "from_ref": pedido.ref}
             else:
                 raise HTTPException(400, f"Ação desconhecida: {pedido.acao}")
@@ -876,7 +923,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
         # Modo assíncrono (padrão: background)
         if not pedido.sync:
-            task_id = pedido.task_id or f"agent_{agent_id}_{int(time.time()*1000)}"
+            task_id = pedido.task_id or str(uuid4())
 
             # Regista a execução ANTES de a iniciar: assim uma falha antes do
             # resultado também fica persistida como 'failed' (não UPDATE de linha

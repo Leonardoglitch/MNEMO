@@ -16,7 +16,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .permissoes import Permissoes, PermissaoNegada
 
@@ -174,7 +174,7 @@ class _MaterializedCursor:
         self._pos = fim
         return list(linhas)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         return iter(self._rows)
 
     def close(self) -> None:
@@ -255,7 +255,7 @@ class Indexador:
         self._migrar_schema()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self) -> Iterator["_ThreadSafeConnection"]:
         """Executa várias operações SQL como uma transação atómica.
 
         Mantém o RLock during toda a sequência (RLock é reentrante, pelo que
