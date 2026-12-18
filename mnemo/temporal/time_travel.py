@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -64,60 +64,89 @@ class TimeTravel:
         if not commit_id:
             return False
         
-        # Obtém tree do commit
-        row = self.store.con.execute(
-            "SELECT tree_hash FROM commits WHERE id = ?", (commit_id,)
-        ).fetchone()
-        
-        if not row:
+        # Conteúdo real do blob (resolve ref -> commit -> tree -> blob).
+        conteudo = self.store.read_file(commit_id, caminho)
+        if conteudo is None:
             return False
-        
-        tree_hash = row[0]
-        
-        # Encontra arquivo no tree
-        row = self.store.con.execute(
-            "SELECT entries FROM trees WHERE id = ?", (tree_hash,)
-        ).fetchone()
-        
-        if not row:
+
+        # Protege contra path traversal e symlinks fora do vault.
+        raiz = self.store.raiz.resolve()
+        destino = self.store.raiz / caminho
+        alvo = (destino.parent.resolve() / destino.name)
+        if raiz not in alvo.parents or alvo == raiz:
             return False
-        
-        entries = json.loads(row[0])
-        
-        # Encontra arquivo
-        for entry in entries:
-            if entry.get("nome") == caminho:
-                # Obtém blob
-                blob = self.store.con.execute(
-                    "SELECT conteudo FROM blobs WHERE id = ?", (entry["hash"],)
-                ).fetchone()
-                
-                if blob:
-                    # Restaura arquivo
-                    caminho_arquivo = Path(self.store.raiz) / caminho
-                    caminho_arquivo.parent.mkdir(parents=True, exist_ok=True)
-                    caminho_arquivo.write_bytes(blob[0])
-                    return True
-        
-        return False
+        if destino.exists() and destino.is_symlink():
+            return False
+
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        destino.write_bytes(conteudo)
+        return destino.read_bytes() == conteudo
 
     def history(
         self,
         arquivo: Optional[str] = None,
         limite: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Histórico de commits (ou de arquivo específico)."""
-        # Implementação simplificada
-        return []
+        """Histórico real de commits, opcionalmente filtrado por ficheiro."""
+        if arquivo is None:
+            return self.store.log(limite=limite)
+
+        # Percorre commits do HEAD e mantém os que alteraram o ficheiro.
+        resultados: List[Dict[str, Any]] = []
+        commit_atual = self._resolve_ref("HEAD")
+        conteudo_anterior: Optional[bytes] = None
+        vistos: Set[str] = set()
+        while commit_atual and commit_atual not in vistos and len(resultados) < limite:
+            vistos.add(commit_atual)
+            entrada = next(
+                (c for c in self.store.log(limite=10000) if c["id"] == commit_atual), None
+            )
+            if entrada is None:
+                break
+            conteudo = self.store.read_file(commit_atual, arquivo)
+            if conteudo is not None and conteudo != conteudo_anterior:
+                resultados.append(entrada)
+                conteudo_anterior = conteudo
+            pais = self.store._commit_parents(commit_atual)
+            commit_atual = pais[0] if pais else None
+        return resultados
 
     def blame(
         self,
         arquivo: str,
         ref: str = "HEAD",
     ) -> List[Dict[str, Any]]:
-        """Anotação por linha (git blame)."""
-        # Implementação simplificada
-        return []
+        """Origem de cada linha: commit que a introduziu (mais recente primeiro)."""
+        commit_atual = self._resolve_ref(ref)
+        if commit_atual is None:
+            return []
+        conteudo_atual = self.store.read_file(commit_atual, arquivo)
+        if conteudo_atual is None:
+            return []
+        linhas_atuais = conteudo_atual.decode("utf-8", errors="replace").splitlines()
+
+        # Da ponta para a origem: percorre commits e atribui linhas ainda não atribuídas.
+        atribuicoes: List[Optional[str]] = [None] * len(linhas_atuais)
+        commit: Optional[str] = commit_atual
+        vistos: Set[str] = set()
+        while commit and commit not in vistos and any(a is None for a in atribuicoes):
+            vistos.add(commit)
+            conteudo = self.store.read_file(commit, arquivo)
+            if conteudo is None:
+                pais = self.store._commit_parents(commit)
+                commit = pais[0] if pais else None
+                continue
+            linhas = conteudo.decode("utf-8", errors="replace").splitlines()
+            for i, linha in enumerate(linhas):
+                if i < len(atribuicoes) and atribuicoes[i] is None and linhas_atuais[i] == linha:
+                    atribuicoes[i] = commit
+            pais = self.store._commit_parents(commit)
+            commit = pais[0] if pais else None
+
+        return [
+            {"linha": i + 1, "texto": linha, "commit": autor or None}
+            for i, (linha, autor) in enumerate(zip(linhas_atuais, atribuicoes))
+        ]
 
     def bisect(
         self,
@@ -125,9 +154,53 @@ class TimeTravel:
         fim: str,
         teste_cmd: str,
     ) -> Optional[str]:
-        """Bisect para encontrar regressão."""
-        # Implementação simplificada
-        return None
+        """Busca binária do primeiro commit "mau" entre inicio (bom) e fim (mau).
+
+        `teste_cmd` é um comando de shell; o critério é o código de saída
+        (0 = bom, != 0 = mau). O comando é executado com `subprocess.run`.
+        """
+        import subprocess
+
+        bom = self._resolve_ref(inicio)
+        mau = self._resolve_ref(fim)
+        if bom is None or mau is None:
+            return None
+
+        cadeia = self._commits_lineares(bom, mau)
+        if not cadeia:
+            return mau if self._executar_teste(teste_cmd, mau) != 0 else None
+
+        esquerda, direita = 0, len(cadeia) - 1
+        while esquerda < direita:
+            meio = (esquerda + direita) // 2
+            if self._executar_teste(teste_cmd, cadeia[meio]) == 0:
+                esquerda = meio + 1
+            else:
+                direita = meio
+        return cadeia[esquerda]
+
+    @staticmethod
+    def _executar_teste(comando: str, commit: str) -> int:
+        """Executa o critério de teste para um commit (0 = bom)."""
+        import os
+        import subprocess
+        env = dict(os.environ)
+        env["MNEMO_COMMIT"] = commit
+        return subprocess.run(
+            comando, shell=True, env=env, capture_output=True
+        ).returncode
+
+    def _commits_lineares(self, bom: str, mau: str) -> List[str]:
+        """Cadeia de commits de bom (exclusive) até mau (inclusive)."""
+        cadeia: List[str] = []
+        atual: Optional[str] = mau
+        vistos: Set[str] = set()
+        while atual and atual != bom and atual not in vistos:
+            vistos.add(atual)
+            cadeia.append(atual)
+            pais = self.store._commit_parents(atual)
+            atual = pais[0] if pais else None
+        return list(reversed(cadeia))
 
     def diff_temporal(
         self,
@@ -135,12 +208,14 @@ class TimeTravel:
         ref2: str,
         arquivo: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Diff temporal entre duas refs."""
-        return {
-            "ref1": ref1,
-            "ref2": ref2,
-            "diff": "",
-        }
+        """Diff temporal real via GitLikeStore.diff."""
+        try:
+            alteracoes = self.store.diff(ref1, ref2)
+        except ValueError as exc:
+            return {"ref1": ref1, "ref2": ref2, "files": [], "erro": str(exc)}
+        if arquivo:
+            alteracoes = [a for a in alteracoes if a["path"] == arquivo]
+        return {"ref1": ref1, "ref2": ref2, "files": alteracoes}
 
     def travel(
         self,
@@ -165,21 +240,17 @@ class TimeTravel:
             ).fetchone()
             return row[0] if row else None
         
-        # Tenta como ref
-        row = self.store.con.execute(
-            "SELECT commit_id FROM refs WHERE name = ?", (ref,)
-        ).fetchone()
-        if row:
-            return str(row[0])
-        
-        # Tenta como commit hash
-        row = self.store.con.execute(
-            "SELECT id FROM commits WHERE id LIKE ?", (f"{ref}%",)
-        ).fetchone()
-        if row:
-            return str(row[0])
-        
-        return None
+        # Tenta como ref (normalizando 'main' -> 'refs/heads/main')
+        nomes = [ref] if ref.startswith("refs/") else [f"refs/heads/{ref}", ref]
+        for nome in nomes:
+            row = self.store.con.execute(
+                "SELECT commit_id FROM refs WHERE name = ?", (nome,)
+            ).fetchone()
+            if row:
+                return str(row[0])
+
+        # Usa a resolução canónica do store (hash exato ou prefixo não ambíguo).
+        return self.store.resolve_ref(ref)
 
     def _atualizar_estado(self, ref: str, modo: str = "attached") -> None:
         """Atualiza estado interno."""
