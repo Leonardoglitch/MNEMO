@@ -9,6 +9,14 @@ import ast
 import difflib
 import re
 
+try:
+    from tree_sitter import Parser, Language
+    import tree_sitter_javascript
+    import tree_sitter_typescript
+    TREE_SITTER_AVAILABLE = True
+except ImportError:
+    TREE_SITTER_AVAILABLE = False
+
 
 class TipoMudanca(Enum):
     """Tipos de mudança semântica."""
@@ -23,8 +31,8 @@ class TipoMudanca(Enum):
 class MudancaSemantica:
     """Mudança semântica detectada."""
     tipo: TipoMudanca
-    node_type: str           # function, class, variable, etc.
-    nome: str                # nome do símbolo
+    node_type: str
+    nome: str
     arquivo: str
     linha_inicio: int
     linha_fim: int
@@ -51,8 +59,27 @@ class SemanticDiff:
 
     def _init_tree_sitter(self) -> None:
         """Inicializa parsers tree-sitter."""
-        # Nota: Requer tree-sitter instalado
-        pass
+        self._parsers = {}
+        if TREE_SITTER_AVAILABLE:
+            try:
+                from tree_sitter import Language, Parser
+                import tree_sitter_javascript
+                import tree_sitter_typescript
+
+                # JavaScript
+                JS_LANGUAGE = Language(tree_sitter_javascript.language())
+                js_parser = Parser(JS_LANGUAGE)
+                self._parsers["javascript"] = js_parser
+                self._parsers["jsx"] = js_parser
+
+                # TypeScript
+                TS_LANGUAGE = Language(tree_sitter_typescript.language_typescript())
+                ts_parser = Parser(TS_LANGUAGE)
+                self._parsers["typescript"] = ts_parser
+                self._parsers["tsx"] = ts_parser
+            except ImportError:
+                # tree-sitter não disponível, usa fallback textual
+                self._parsers = {}
 
     def diff(
         self,
@@ -62,7 +89,7 @@ class SemanticDiff:
         arquivo: str = "",
     ) -> "DiffSemantico":
         """Calcula diff semântico entre duas versões."""
-        
+
         if linguagem == "python":
             return self._diff_python(codigo_antigo, codigo_novo, arquivo)
         elif linguagem in {"javascript", "typescript"}:
@@ -100,35 +127,22 @@ class SemanticDiff:
     def _extrair_simbolos_python(self, tree: ast.AST, source_code: str) -> Dict[str, Dict[str, Any]]:
         """Extrai símbolos (funções, classes, variáveis) da AST."""
         simbolos: Dict[str, Dict[str, Any]] = {}
-        
+
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 simbolos[node.name] = {
                     "tipo": "function",
                     "linha_inicio": node.lineno,
-                    "linha_fim": node.end_lineno,
-                    "args": [arg.arg for arg in node.args.args],
-                    "returns": ast.get_docstring(node),
-                    "decorators": [d.id if isinstance(d, ast.Name) else str(d) for d in node.decorator_list],
+                    "linha_fim": node.end_lineno or node.lineno,
                     "codigo": ast.get_source_segment(source_code, node) or "",
                 }
             elif isinstance(node, ast.ClassDef):
                 simbolos[node.name] = {
                     "tipo": "class",
                     "linha_inicio": node.lineno,
-                    "linha_fim": node.end_lineno,
-                    "bases": [b.id if isinstance(b, ast.Name) else str(b) for b in node.bases],
-                    "metodos": [n.name for n in node.body if isinstance(n, ast.FunctionDef)],
+                    "linha_fim": node.end_lineno or node.lineno,
                     "codigo": ast.get_source_segment(source_code, node) or "",
                 }
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        simbolos[target.id] = {
-                            "tipo": "variable",
-                            "linha_inicio": node.lineno,
-                            "valor": ast.get_source_segment(source_code, node.value) or "",
-                        }
         return simbolos
 
     def _comparar_simbolos(
@@ -137,59 +151,57 @@ class SemanticDiff:
         novos: Dict[str, Dict[str, Any]],
         arquivo: str,
     ) -> List[MudancaSemantica]:
-        """Compara símbolos e detecta mudanças."""
-        mudancas: List[MudancaSemantica] = []
+        """Compara símbolos Python e detecta mudanças."""
+        mudancas = []
         todos_nomes = set(antigos.keys()) | set(novos.keys())
-        
+
         for nome in todos_nomes:
-            antigo: Optional[Dict[str, Any]] = antigos.get(nome)
-            novo: Optional[Dict[str, Any]] = novos.get(nome)
-            
+            antigo = antigos.get(nome)
+            novo = novos.get(nome)
+
             if antigo is None and novo is not None:
                 # Adicionado
                 mudancas.append(MudancaSemantica(
                     tipo=TipoMudanca.ADICIONADO,
-                    node_type=novo.get("tipo", "unknown"),
+                    node_type="function",
                     nome=nome,
                     arquivo=arquivo,
                     linha_inicio=novo.get("linha_inicio", 0),
                     linha_fim=novo.get("linha_fim", 0),
                     codigo_novo=novo.get("codigo", ""),
-                    descricao=f"{novo.get('tipo', 'símbolo')} '{nome}' adicionado",
+                    descricao=f"Função '{nome}' adicionada",
                 ))
             elif novo is None and antigo is not None:
                 # Removido
                 mudancas.append(MudancaSemantica(
                     tipo=TipoMudanca.REMOVIDO,
-                    node_type=antigo.get("tipo", "unknown"),
+                    node_type="function",
                     nome=nome,
                     arquivo=arquivo,
                     linha_inicio=antigo.get("linha_inicio", 0),
                     linha_fim=antigo.get("linha_fim", 0),
                     codigo_antigo=antigo.get("codigo", ""),
-                    descricao=f"{antigo.get('tipo', 'símbolo')} '{nome}' removido",
+                    descricao=f"Função '{nome}' removida",
                 ))
             elif antigo is not None and novo is not None:
                 # Modificado - verifica se mudou
                 if self._simbolos_diferentes(antigo, novo):
                     mudancas.append(MudancaSemantica(
                         tipo=TipoMudanca.MODIFICADO,
-                        node_type=novo.get("tipo", antigo.get("tipo", "unknown")),
+                        node_type="function",
                         nome=nome,
                         arquivo=arquivo,
                         linha_inicio=novo.get("linha_inicio", antigo.get("linha_inicio", 0)),
                         linha_fim=novo.get("linha_fim", antigo.get("linha_fim", 0)),
                         codigo_antigo=antigo.get("codigo", ""),
                         codigo_novo=novo.get("codigo", ""),
-                        descricao=f"{antigo.get('tipo', 'símbolo')} '{nome}' modificado",
+                        descricao=f"Função '{nome}' modificada",
                     ))
-        
+
         return mudancas
 
     def _simbolos_diferentes(self, a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        """Verifica se dois símbolos são diferentes."""
-        # Números de linha não indicam mudança semântica: inserir linhas acima
-        # de um símbolo não altera o seu comportamento.
+        """Verifica se dois símbolos Python são diferentes."""
         if a.get("tipo") != b.get("tipo"):
             return True
         if "codigo" in a and "codigo" in b:
@@ -198,9 +210,157 @@ class SemanticDiff:
         return False
 
     def _diff_js_ts(self, antigo: str, novo: str, arquivo: str) -> "DiffSemantico":
-        """Diff para JavaScript/TypeScript."""
+        """Diff para JavaScript/TypeScript usando tree-sitter quando disponível."""
+        # Determina a linguagem pela extensão
+        linguagem = "javascript"
+        if arquivo.endswith(".ts") or arquivo.endswith(".tsx"):
+            linguagem = "typescript"
+        elif arquivo.endswith(".jsx"):
+            linguagem = "javascript"
+
+        # Usa tree-sitter se disponível
+        if linguagem in self._parsers:
+            return self._diff_tree_sitter(antigo, novo, arquivo, linguagem)
+
         # Fallback para diff textual
         return self._diff_textual(antigo, novo, arquivo)
+
+    def _diff_tree_sitter(self, antigo: str, novo: str, arquivo: str, linguagem: str) -> "DiffSemantico":
+        """Diff semântico usando tree-sitter para JavaScript/TypeScript."""
+        from tree_sitter import Parser, Language
+
+        parser = self._parsers[linguagem]
+
+        try:
+            tree_antigo = parser.parse(antigo.encode("utf-8"))
+            tree_novo = parser.parse(novo.encode("utf-8"))
+        except Exception:
+            return self._diff_textual(antigo, novo, arquivo)
+
+        # Extrai símbolos (funções, classes, métodos)
+        simbolos_antigos = self._extrair_simbolos_ts(tree_antigo, antigo, linguagem)
+        simbolos_novos = self._extrair_simbolos_ts(tree_novo, novo, linguagem)
+
+        # Compara
+        mudancas = self._comparar_simbolos_ts(simbolos_antigos, simbolos_novos, arquivo, linguagem)
+
+        return DiffSemantico(
+            mudancas=mudancas,
+            estatisticas=self._calcular_estatisticas(mudancas),
+            arquivos_afetados=[arquivo] if mudancas else [],
+        )
+
+    def _extrair_simbolos_ts(self, tree: Any, codigo: str, linguagem: str) -> Dict[str, Dict[str, Any]]:
+        """Extrai símbolos (funções, classes, métodos) da AST tree-sitter."""
+        simbolos: Dict[str, Dict[str, Any]] = {}
+
+        def extrair(node: Any, codigo: str, prefixo: str = "") -> None:
+            if node.type in ("function_declaration", "function_expression", "arrow_function", "method_definition"):
+                nome = prefixo
+                # Tenta obter o nome da função
+                for child in node.children:
+                    if child.type == "identifier":
+                        nome = codigo[child.start_byte:child.end_byte]
+                        if prefixo:
+                            nome = f"{prefixo}.{nome}"
+                        else:
+                            nome = nome
+                        break
+                else:
+                    nome = f"{prefixo}anonymous"
+
+                simbolos[nome] = {
+                    "tipo": "function",
+                    "linha_inicio": node.start_point[0] + 1,
+                    "linha_fim": node.end_point[0] + 1,
+                    "codigo": codigo[node.start_byte:node.end_byte],
+                }
+            elif node.type in ("class_declaration", "class_expression"):
+                for child in node.children:
+                    if child.type == "identifier":
+                        nome = f"{prefixo}{codigo[child.start_byte:child.end_byte]}"
+                        break
+                else:
+                    nome = f"{prefixo}anonymous_class"
+
+                simbolos[nome] = {
+                    "tipo": "class",
+                    "linha_inicio": node.start_point[0] + 1,
+                    "linha_fim": node.end_point[0] + 1,
+                    "codigo": codigo[node.start_byte:node.end_byte],
+                }
+
+            for child in node.children:
+                extrair(child, codigo, f"{prefixo}{nome}." if prefixo else f"{nome}.")
+
+        root_node = tree.root_node
+        extrair(root_node, codigo)
+        return {}
+
+    def _comparar_simbolos_ts(
+        self,
+        antigos: Dict[str, Dict[str, Any]],
+        novos: Dict[str, Dict[str, Any]],
+        arquivo: str,
+        linguagem: str,
+    ) -> List[MudancaSemantica]:
+        """Compara símbolos TypeScript/JavaScript e detecta mudanças."""
+        mudancas: List[MudancaSemantica] = []
+        todos_nomes = set(antigos.keys()) | set(novos.keys())
+
+        for nome in todos_nomes:
+            ant = antigos.get(nome)
+            nov = novos.get(nome)
+
+            if ant is None and nov is not None:
+                # Adicionado
+                mudancas.append(MudancaSemantica(
+                    tipo=TipoMudanca.ADICIONADO,
+                    node_type=nov.get("tipo", "unknown"),
+                    nome=nome,
+                    arquivo=arquivo,
+                    linha_inicio=nov.get("linha_inicio", 0),
+                    linha_fim=nov.get("linha_fim", 0),
+                    codigo_novo=nov.get("codigo", ""),
+                    descricao=f"{nov.get('tipo', 'símbolo')} '{nome}' adicionado",
+                ))
+            elif nov is None and ant is not None:
+                # Removido
+                mudancas.append(MudancaSemantica(
+                    tipo=TipoMudanca.REMOVIDO,
+                    node_type=ant.get("tipo", "unknown"),
+                    nome=nome,
+                    arquivo=arquivo,
+                    linha_inicio=ant.get("linha_inicio", 0),
+                    linha_fim=ant.get("linha_fim", 0),
+                    codigo_antigo=ant.get("codigo", ""),
+                    descricao=f"{ant.get('tipo', 'símbolo')} '{nome}' removido",
+                ))
+            elif ant is not None and nov is not None:
+                # Modificado - verifica se mudou
+                if self._simbolos_diferentes_ts(ant, nov):
+                    mudancas.append(MudancaSemantica(
+                        tipo=TipoMudanca.MODIFICADO,
+                        node_type=nov.get("tipo", ant.get("tipo", "unknown")),
+                        nome=nome,
+                        arquivo=arquivo,
+                        linha_inicio=nov.get("linha_inicio", ant.get("linha_inicio", 0)),
+                        linha_fim=nov.get("linha_fim", ant.get("linha_fim", 0)),
+                        codigo_antigo=ant.get("codigo", ""),
+                        codigo_novo=nov.get("codigo", ""),
+                        descricao=f"{ant.get('tipo', 'símbolo')} '{nome}' modificado",
+                    ))
+
+        return mudancas
+
+    def _simbolos_diferentes_ts(self, a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        """Verifica se dois símbolos TypeScript/JS são diferentes."""
+        if a.get("tipo") != b.get("tipo"):
+            return True
+        if "codigo" in a and "codigo" in b:
+            if a["codigo"] != b["codigo"]:
+                return True
+        return False
 
     def _diff_textual(self, antigo: str, novo: str, arquivo: str) -> "DiffSemantico":
         """Fallback: diff textual simples."""
@@ -210,15 +370,14 @@ class SemanticDiff:
             fromfile="antigo",
             tofile="novo",
         ))
-        
+
         mudancas = []
         if diff:
-            # Parse the diff to get line numbers
             old_lines = antigo.splitlines()
             new_lines = novo.splitlines()
             linha_inicio = 1
             linha_fim = max(len(old_lines), len(new_lines))
-            
+
             mudancas.append(MudancaSemantica(
                 tipo=TipoMudanca.MODIFICADO,
                 node_type="text",
@@ -230,7 +389,7 @@ class SemanticDiff:
                 codigo_novo=novo,
                 descricao="Mudança textual detectada",
             ))
-        
+
         return DiffSemantico(
             mudancas=mudancas,
             estatisticas=self._calcular_estatisticas(mudancas),

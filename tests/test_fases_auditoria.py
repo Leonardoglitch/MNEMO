@@ -214,7 +214,8 @@ def test_timetravel_history_blame_diff(store: GitLikeStore, raiz: Path) -> None:
     assert blame[-1]["commit"] == c2
     diff = tt.diff_temporal(c1, c2)
     assert any(a["path"] == "notas/h.md" for a in diff["files"])
-    assert isinstance(tt.bisect(c1, c2, "exit 0"), (str, type(None)))
+    # Bisect usa perfil registado e testa snapshots reais: c2 é o primeiro mau.
+    assert tt.bisect(c1, c2, "sem_linha3") == c2
 
 
 # --- Fase 8: SemanticDiff ------------------------------------------------
