@@ -183,13 +183,26 @@ class TaskManager:
                 self._guardar(rec)
 
     def cancel(self, task_id: str) -> bool:
-        """Cancela uma tarefa pendente ou em execução."""
+        """Cancela uma tarefa pendente ou em execução.
+        
+        Só marca como cancelada se o Future foi efetivamente cancelado
+        (ou seja, ainda não estava a executar). Para tarefas já em execução,
+        seria necessário um mecanismo cooperativo (ex: threading.Event).
+        """
         with self._lock:
             future = self._futures.get(task_id)
             if future is not None:
-                future.cancel()
-            rec = self._transicao(task_id, "cancelled")
-            return rec is not None and rec.status == "cancelled"
+                cancelled = future.cancel()
+                if not cancelled:
+                    return False  # Já estava a executar, não pode cancelar
+            else:
+                # Tarefa pendente (ainda não começou a executar)
+                cancelled = True
+            
+            if cancelled:
+                rec = self._transicao(task_id, "cancelled")
+                return rec is not None and rec.status == "cancelled"
+            return False
 
     def get(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -216,7 +229,11 @@ class TaskManager:
     def submit(self, executor: Any, func: Callable[..., Any], *args: Any,
                task_id: Optional[str] = None, tipo: str = "background",
                **kwargs: Any) -> Future[Any]:
-        """Regista e submete uma tarefa, ligando callbacks de estado ao Future."""
+        """Regista e submete uma tarefa, ligando callbacks de estado ao Future.
+
+        Se a submissão ao executor falhar, o registo da tarefa é removido
+        (rollback) para não ficar órfão no estado 'pending'.
+        """
         rec = self.create(task_id=task_id, tipo=tipo)
         tid = rec.task_id
 
@@ -224,7 +241,18 @@ class TaskManager:
             self.start(tid)
             return func(*args, **kwargs)
 
-        future = executor.submit(_run)
+        try:
+            future = executor.submit(_run)
+        except Exception:
+            # Se a submissão falhar, remove o registo órfão
+            with self._lock:
+                if self._con is not None:
+                    self._con.execute("DELETE FROM tarefas WHERE task_id = ?", (tid,))
+                    self._con.commit()
+                else:
+                    self._tasks.pop(tid, None)
+            raise
+
         with self._lock:
             self._futures[tid] = future
 

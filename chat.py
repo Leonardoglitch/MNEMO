@@ -1069,16 +1069,17 @@ def main() -> None:
                     continue
                 
                 elif sub == "bisect":
-                    if len(parts) < 4:
-                        ui.console.print("[warning]Uso:[/warning] /git bisect <inicio> <fim> <comando_teste>")
+                    if len(parts) < 5:
+                        ui.console.print("[warning]Uso:[/warning] /git bisect <inicio> <fim> <perfil_teste>")
+                        ui.console.print("[muted]Perfis: sempre_bom, sempre_mau[/muted]")
                         continue
-                    inicio = parts[2]
-                    fim = parts[3]
-                    teste_cmd = " ".join(parts[4:]) if len(parts) > 4 else "echo 'teste'"
-                    
-                    ui.console.print(f"[info]Iniciando bisect: {inicio}..{fim}[/info]")
-                    ui.console.print(f"  Comando de teste: {teste_cmd}")
-                    commit = time_travel.bisect(inicio, fim, teste_cmd)
+                    inicio, fim, teste_id = parts[2], parts[3], parts[4]
+                    ui.console.print(f"[info]Iniciando bisect: {inicio}..{fim} (perfil: {teste_id})[/info]")
+                    try:
+                        commit = time_travel.bisect(inicio, fim, teste_id)
+                    except ValueError as exc:
+                        ui.console.print(f"[error]{exc}[/error]")
+                        continue
                     if commit:
                         ui.console.print(f"[success]Commit causador encontrado:[/success] {commit[:12]}")
                     else:

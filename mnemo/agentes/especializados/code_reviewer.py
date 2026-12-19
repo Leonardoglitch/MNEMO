@@ -205,7 +205,9 @@ class CodeReviewerAgent(SpecializedAgent):
                         continue
                     if arquivo_diff.endswith((".py", ".js", ".ts", ".jsx", ".tsx")):
                         findings = await self._revisar_arquivo(
-                            arquivo_diff, focus, conteudo_antigo=alt.get("conteudo_antigo") or ""
+                            arquivo_diff, focus,
+                            conteudo_antigo=alt.get("conteudo_antigo") or "",
+                            conteudo_novo=alt.get("conteudo_novo") or ""
                         )
                         all_findings.extend(findings)
                     else:

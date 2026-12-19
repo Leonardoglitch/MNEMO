@@ -119,7 +119,8 @@ class GitBlameRequest(BaseModel):
 class GitBisectRequest(BaseModel):
     inicio: str
     fim: str
-    teste_comando: str
+    teste_id: str  # perfil registado (nunca comando shell arbitrário)
+    timeout: float = 30.0
 
 
 # --- Specialized Agents Models ---
@@ -842,7 +843,14 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         from mnemo.temporal import TimeTravel
         # Leitura - sem lock (s.git usa conexões thread-local)
         tt = TimeTravel(s.git)
-        commit = tt.bisect(pedido.inicio, pedido.fim, pedido.teste_comando)
+        try:
+            commit = tt.bisect(
+                pedido.inicio, pedido.fim, pedido.teste_id, timeout=pedido.timeout
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except TimeoutError:
+            raise HTTPException(408, "Teste de bisect excedeu o timeout")
         return {"commit_causador": commit}
 
     @app.get("/memoria/git/branches")
@@ -865,7 +873,11 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         # Escrita - usa write_lock
         with s.write_lock:
             bm = BranchManager(s.git)
-            bm.delete_branch(nome, force)
+            sucesso = bm.delete_branch(nome, force)
+            if not sucesso:
+                if s.git.active_branch() == nome:
+                    raise HTTPException(409, f"Não é possível eliminar a branch activa '{nome}'")
+                raise HTTPException(404, f"Branch não encontrada: {nome}")
         return {"status": "deleted", "branch": nome}
 
     # ==================== AGENTES ESPECIALIZADOS (F15) ====================
@@ -889,7 +901,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         agent_id: str,
         pedido: AgenteExecutarRequest,
         s: Servicos = Depends(obter_servicos),
-        sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
+        sync: bool = Query(False, description="Executar sincronamente (padrão: false = background)"),
         background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> Dict[str, Any]:
         """Executa uma task em um agente especializado. Por padrão executa em background (sync=false)."""
@@ -914,16 +926,16 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
         # Executa task
         task = AgentTask(
-            id=pedido.task_id,
+            id=pedido.task_id or str(uuid4()),
             agent_id=agent_id,
             input=pedido.input,
             dry_run=pedido.dry_run,
             timeout_seg=pedido.timeout_seg,
         )
+        task_id = task.id
 
         # Modo assíncrono (padrão: background)
-        if not pedido.sync:
-            task_id = pedido.task_id or str(uuid4())
+        if not sync:
 
             # Regista a execução ANTES de a iniciar: assim uma falha antes do
             # resultado também fica persistida como 'failed' (não UPDATE de linha
