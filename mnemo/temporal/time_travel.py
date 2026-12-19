@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import json
+import tempfile
 
 from mnemo.temporal.git_like import GitLikeStore
 
@@ -91,22 +92,27 @@ class TimeTravel:
         if arquivo is None:
             return self.store.log(limite=limite)
 
-        # Percorre commits do HEAD e mantém os que alteraram o ficheiro.
+        # Obtém o log completo uma vez (evita N queries no loop).
+        todos_commits = self.store.log(limite=10000)
+        commit_por_id = {c["id"]: c for c in todos_commits}
+
         resultados: List[Dict[str, Any]] = []
         commit_atual = self._resolve_ref("HEAD")
         conteudo_anterior: Optional[bytes] = None
         vistos: Set[str] = set()
         while commit_atual and commit_atual not in vistos and len(resultados) < limite:
             vistos.add(commit_atual)
-            entrada = next(
-                (c for c in self.store.log(limite=10000) if c["id"] == commit_atual), None
-            )
+            entrada = commit_por_id.get(commit_atual)
             if entrada is None:
                 break
             conteudo = self.store.read_file(commit_atual, arquivo)
             if conteudo is not None and conteudo != conteudo_anterior:
                 resultados.append(entrada)
                 conteudo_anterior = conteudo
+            elif conteudo is None and conteudo_anterior is not None:
+                # Ficheiro foi removido neste commit
+                resultados.append(entrada)
+                conteudo_anterior = None
             pais = self.store._commit_parents(commit_atual)
             commit_atual = pais[0] if pais else None
         return resultados
@@ -116,7 +122,13 @@ class TimeTravel:
         arquivo: str,
         ref: str = "HEAD",
     ) -> List[Dict[str, Any]]:
-        """Origem de cada linha: commit que a introduziu (mais recente primeiro)."""
+        """Origem de cada linha: commit que a introduziu (mais recente primeiro).
+
+        Usa diffs reais entre cada commit e o seu pai para transportar
+        a origem das linhas através de inserções/eliminações.
+        """
+        import difflib
+
         commit_atual = self._resolve_ref(ref)
         if commit_atual is None:
             return []
@@ -129,6 +141,12 @@ class TimeTravel:
         atribuicoes: List[Optional[str]] = [None] * len(linhas_atuais)
         commit: Optional[str] = commit_atual
         vistos: Set[str] = set()
+        
+        # Mapeia linhas atuais para o seu índice
+        linha_para_indices: Dict[str, List[int]] = {}
+        for i, linha in enumerate(linhas_atuais):
+            linha_para_indices.setdefault(linha, []).append(i)
+
         while commit and commit not in vistos and any(a is None for a in atribuicoes):
             vistos.add(commit)
             conteudo = self.store.read_file(commit, arquivo)
@@ -137,9 +155,47 @@ class TimeTravel:
                 commit = pais[0] if pais else None
                 continue
             linhas = conteudo.decode("utf-8", errors="replace").splitlines()
-            for i, linha in enumerate(linhas):
-                if i < len(atribuicoes) and atribuicoes[i] is None and linhas_atuais[i] == linha:
-                    atribuicoes[i] = commit
+            
+            # Diff entre commit atual e seu pai
+            pais = self.store._commit_parents(commit)
+            if pais:
+                conteudo_pai = self.store.read_file(pais[0], arquivo)
+                if conteudo_pai is not None:
+                    linhas_pai = conteudo_pai.decode("utf-8", errors="replace").splitlines()
+                else:
+                    linhas_pai = []
+            else:
+                linhas_pai = []
+            
+            # Diff entre commit e pai
+            diff = difflib.SequenceMatcher(None, linhas_pai, linhas).get_opcodes()
+            
+            # Mapeia índices do commit atual para índices do pai
+            idx_atual = 0
+            for tag, i1, i2, j1, j2 in diff:
+                if tag == 'equal':
+                    # Linhas iguais: mantêm a atribuição do commit atual
+                    for k in range(i1, i2):
+                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
+                            atribuicoes[idx_atual] = commit
+                        idx_atual += 1
+                elif tag == 'insert':
+                    # Linhas novas neste commit: atribuem a este commit
+                    for k in range(j1, j2):
+                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
+                            atribuicoes[idx_atual] = commit
+                        idx_atual += 1
+                elif tag == 'delete':
+                    # Linhas eliminadas: saltar no commit atual
+                    idx_atual += i2 - i1
+                elif tag == 'replace':
+                    # Linhas substituídas: atribui ao commit atual
+                    for k in range(i1, i2):
+                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
+                            atribuicoes[idx_atual] = commit
+                    idx_atual += i2 - i1
+
+            # Avança para o pai
             pais = self.store._commit_parents(commit)
             commit = pais[0] if pais else None
 
@@ -152,43 +208,61 @@ class TimeTravel:
         self,
         inicio: str,
         fim: str,
-        teste_cmd: str,
+        teste_id: str,
+        timeout: float = 30.0,
     ) -> Optional[str]:
         """Busca binária do primeiro commit "mau" entre inicio (bom) e fim (mau).
 
-        `teste_cmd` é um comando de shell; o critério é o código de saída
-        (0 = bom, != 0 = mau). O comando é executado com `subprocess.run`.
+        Segurança: `teste_id` identifica um perfil registado — nunca se aceita
+        um comando shell arbitrário. Cada teste corre com `shell=False`, timeout,
+        num diretório temporário com o snapshot do commit correspondente.
         """
-        import subprocess
+        from mnemo.temporal.test_profiles import executar_perfil
 
         bom = self._resolve_ref(inicio)
         mau = self._resolve_ref(fim)
         if bom is None or mau is None:
             return None
 
+        # Valida ancestralidade: bom tem de ser ancestral de mau.
+        if self.store._ancestral_comum(bom, mau) != bom:
+            raise ValueError("A referência 'inicio' não é ancestral de 'fim'")
+
+        # Valida os extremos: inicio deve ser bom (0), fim deve ser mau (!=0).
+        if self._executar_teste(teste_id, bom, timeout) != 0:
+            return None  # inicio não é bom
+        if self._executar_teste(teste_id, mau, timeout) == 0:
+            return None  # fim não é mau
+
         cadeia = self._commits_lineares(bom, mau)
         if not cadeia:
-            return mau if self._executar_teste(teste_cmd, mau) != 0 else None
+            return mau
 
         esquerda, direita = 0, len(cadeia) - 1
         while esquerda < direita:
             meio = (esquerda + direita) // 2
-            if self._executar_teste(teste_cmd, cadeia[meio]) == 0:
+            if self._executar_teste(teste_id, cadeia[meio], timeout) == 0:
                 esquerda = meio + 1
             else:
                 direita = meio
         return cadeia[esquerda]
 
-    @staticmethod
-    def _executar_teste(comando: str, commit: str) -> int:
-        """Executa o critério de teste para um commit (0 = bom)."""
-        import os
-        import subprocess
-        env = dict(os.environ)
-        env["MNEMO_COMMIT"] = commit
-        return subprocess.run(
-            comando, shell=True, env=env, capture_output=True
-        ).returncode
+    def _executar_teste(
+        self, teste_id: str, commit: str, timeout: float = 30.0
+    ) -> int:
+        """Executa um perfil registado sobre o snapshot do commit (0 = bom)."""
+        from mnemo.temporal.test_profiles import executar_perfil
+
+        # Prepara um vault temporário com o snapshot do commit, sem tocar no original.
+        with tempfile.TemporaryDirectory(prefix="mnemo-bisect-vault-") as tmp:
+            raiz = Path(tmp)
+            (raiz / "notas").mkdir(parents=True)
+            (raiz / ".vault").mkdir()
+            for nome, conteudo in self.store._snapshot_files(commit).items():
+                destino = raiz / nome
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_bytes(conteudo)
+            return executar_perfil(teste_id, commit, raiz, timeout)
 
     def _commits_lineares(self, bom: str, mau: str) -> List[str]:
         """Cadeia de commits de bom (exclusive) até mau (inclusive)."""
