@@ -417,7 +417,17 @@ class GitLikeStore:
         return None
 
     def init(self) -> str:
-        """Inicializa repositório com commit inicial do estado atual das notas."""
+        """Inicializa repositório com commit inicial do estado atual das notas.
+
+        Se o repositório já estiver inicializado (já existe HEAD), não faz nada
+        e devolve o commit actual.
+        """
+        # Verifica se já existe HEAD
+        head_atual = self._state_get("head.commit")
+        if head_atual:
+            # Repositório já inicializado: não faz nada
+            return head_atual
+
         tree_hash = self._construir_tree_atual()
 
         commit_id = self._criar_commit(
@@ -491,6 +501,11 @@ class GitLikeStore:
         if notas_dir.exists():
             for arquivo in notas_dir.rglob("*.md"):
                 if arquivo.is_file():
+                    # Rejeitar symlinks no snapshot (incluindo quebrados).
+                    if arquivo.is_symlink():
+                        raise ValueError(
+                            f"Symlink não permitido no snapshot: {arquivo}"
+                        )
                     caminho_relativo = arquivo.relative_to(self.raiz)
                     try:
                         # O snapshot reflete exatamente os bytes do working tree.
@@ -627,7 +642,7 @@ class GitLikeStore:
             self._set_head_detached(commit_id)
         self._get_connection().commit()
 
-        self._restaurar_tree(commit_id)
+        self._restaurar_tree(commit_id, head_atual)
         return True
 
     def _working_tree_clean(self, commit_id: str) -> bool:
@@ -674,30 +689,42 @@ class GitLikeStore:
                 resultado[nome] = bytes(blob[0])
         return resultado
 
-    def _restaurar_tree(self, commit_id: str) -> None:
+    def _restaurar_tree(self, commit_id: str, current_head_id: Optional[str] = None) -> None:
         """Restaura EXATAMENTE o snapshot de um commit para os ficheiros versionados.
 
         Cria, modifica e remove ficheiros controlados pelo MNEMO. Nunca apaga
         ficheiros não versionados. Protege contra path traversal e symlinks.
+
+        Args:
+            commit_id: Commit alvo para restaurar.
+            current_head_id: Commit HEAD atual (opcional). Se fornecido, apenas
+                ficheiros versionados no HEAD atual serão removidos se não existirem
+                no snapshot alvo. Ficheiros não versionados são preservados.
         """
         snapshot = self._snapshot_files(commit_id)
         raiz = self.raiz.resolve()
 
-        # Remove ficheiros versionados no disco que não existem no snapshot.
+        # Obtém o snapshot do HEAD atual para saber quais ficheiros são versionados.
+        current_snapshot = {}
+        if current_head_id:
+            current_snapshot = self._snapshot_files(current_head_id)
+
+        # Remove ficheiros versionados no disco que não existem no snapshot alvo.
+        # Apenas remove ficheiros que já eram versionados (existiam no HEAD atual).
         notas_dir = self.raiz / "notas"
         if notas_dir.exists():
             for arquivo in notas_dir.rglob("*.md"):
                 if not arquivo.is_file():
                     continue
                 rel = str(arquivo.relative_to(self.raiz)).replace("\\", "/")
-                if rel in snapshot:
-                    continue
-                destino = arquivo.resolve()
-                if raiz not in destino.parents:
-                    raise ValueError(f"Caminho fora do vault: {arquivo}")
-                if arquivo.is_symlink():
-                    raise ValueError(f"Symlink não pode ser restaurado: {arquivo}")
-                arquivo.unlink()
+                # Só remove se era versionado no HEAD atual E não existe no snapshot alvo.
+                if rel in current_snapshot and rel not in snapshot:
+                    destino = arquivo.resolve()
+                    if raiz not in destino.parents:
+                        raise ValueError(f"Caminho fora do vault: {arquivo}")
+                    if arquivo.is_symlink():
+                        raise ValueError(f"Symlink não pode ser restaurado: {arquivo}")
+                    arquivo.unlink()
 
         # Cria/modifica os ficheiros do snapshot.
         for nome, conteudo in snapshot.items():
@@ -940,6 +967,14 @@ class GitLikeStore:
         if base is None:
             raise ValueError("Sem ancestral comum entre as branches")
 
+        # Valida estratégia
+        valid_strategies = {"auto", "ff", "fast_forward", "no_ff"}
+        if strategy not in valid_strategies:
+            raise ValueError(
+                f"Estratégia inválida: '{strategy}'. "
+                f"Suportadas: {', '.join(valid_strategies)}"
+            )
+
         # Fast-forward: a origem descende diretamente do destino.
         if base == tgt and strategy in {"auto", "ff", "fast_forward"}:
             self._get_connection().execute(
@@ -948,8 +983,12 @@ class GitLikeStore:
             )
             self._set_head_branch(target_branch, src)
             self._get_connection().commit()
-            self._restaurar_tree(src)
+            self._restaurar_tree(src, tgt)
             return {"status": "merged_ff", "commit_id": src, "conflitos": []}
+
+        # Verifica se source já está integrado em target (up_to_date)
+        if base == src:
+            return {"status": "up_to_date", "commit_id": tgt, "conflitos": []}
 
         sucesso, arquivos, conflitos = self.three_way_merge_files(base, tgt, src)
         if not sucesso:
@@ -974,7 +1013,7 @@ class GitLikeStore:
         )
         self._set_head_branch(target_branch, commit_id)
         self._get_connection().commit()
-        self._restaurar_tree(commit_id)
+        self._restaurar_tree(commit_id, commit_id)
         return {
             "status": "merged",
             "commit_id": commit_id,

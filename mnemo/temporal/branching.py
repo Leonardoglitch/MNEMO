@@ -127,7 +127,8 @@ class BranchManager:
         """Rebase real: reaplica commits de `branch` sobre `onto`.
 
         Os commits a reaplicar são os que estão em `branch` e não em `onto`.
-        Recria cada um com o novo pai, preservando mensagem, autor e metadados.
+        Reaplica cada commit aplicando o seu delta sobre a nova base,
+        usando merge de três vias para combinar as alterações.
         """
         src = self.store.resolve_ref(branch)
         base = self.store.resolve_ref(onto)
@@ -140,15 +141,35 @@ class BranchManager:
         # Commits a reaplicar, do mais antigo para o mais recente.
         a_reaplicar = self._commits_entre(ancestral, src)
         novo_pai = base
+
         for commit_id in a_reaplicar:
+            # Obtém o commit original
             row = self.store._get_connection().execute(
                 "SELECT tree_hash, message, autor, metadados FROM commits WHERE id = ?",
                 (commit_id,),
             ).fetchone()
             if not row:
                 return False
+
+            # Obtém o pai do commit original para calcular o delta
+            pais = self.store._commit_parents(commit_id)
+            if not pais:
+                # Commit raiz, não pode ser reaplicado como delta
+                return False
+            pai_original = pais[0]
+
+            # Calcula o delta: base=ancestral, ours=base_atual (novo_pai), theirs=commit_original
+            sucesso, novos_arquivos, conflitos = self.store.three_way_merge_files(
+                ancestral, novo_pai, commit_id
+            )
+
+            if not sucesso:
+                return False  # Conflitos não resolvidos
+
+            # Cria novo commit com o resultado do merge
+            tree_hash = self.store._gravar_snapshot(novos_arquivos)
             novo_id = self.store._criar_commit(
-                tree_hash=row[0],
+                tree_hash=tree_hash,
                 parent_ids=[novo_pai],
                 message=row[1],
                 autor=row[2],
@@ -156,6 +177,7 @@ class BranchManager:
             )
             novo_pai = novo_id
 
+        # Atualiza a branch para o novo commit
         self.store._get_connection().execute(
             "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
             (novo_pai, f"refs/heads/{branch}"),
@@ -174,23 +196,47 @@ class BranchManager:
         return list(reversed(cadeia))
 
     def cherry_pick(self, commits: List[str], target: str = "main") -> List[str]:
-        """Aplica alterações de commits selecionados em `target`."""
+        """Aplica alterações de commits selecionados em `target`.
+
+        Para cada commit, calcula o delta (diff) em relação ao seu pai
+        e aplica-o sobre a branch de destino usando merge de três vias.
+        """
         resultado: List[str] = []
         pai = self.store.resolve_ref(target)
         if pai is None:
             return resultado
+
         for ref in commits:
             commit_id = self.store.resolve_ref(ref)
             if commit_id is None:
                 continue
+
+            # Obtém o commit original
             row = self.store._get_connection().execute(
                 "SELECT tree_hash, message, autor, metadados FROM commits WHERE id = ?",
                 (commit_id,),
             ).fetchone()
             if not row:
                 continue
+
+            # Obtém o pai do commit original para calcular o delta
+            pais = self.store._commit_parents(commit_id)
+            if not pais:
+                continue  # Commit raiz, não pode ser cherry-pick
+            pai_original = pais[0]
+
+            # Calcula o delta: base=pai_original, ours=pai_atual (target), theirs=commit_original
+            sucesso, novos_arquivos, conflitos = self.store.three_way_merge_files(
+                pai_original, pai, commit_id
+            )
+
+            if not sucesso:
+                continue  # Conflitos não resolvidos, salta este commit
+
+            # Cria novo commit com o resultado do merge
+            tree_hash = self.store._gravar_snapshot(novos_arquivos)
             novo_id = self.store._criar_commit(
-                tree_hash=row[0],
+                tree_hash=tree_hash,
                 parent_ids=[pai],
                 message=row[1],
                 autor=row[2],
@@ -198,6 +244,7 @@ class BranchManager:
             )
             pai = novo_id
             resultado.append(novo_id)
+
         if resultado:
             self.store._get_connection().execute(
                 "UPDATE refs SET commit_id = ?, updated_at = CURRENT_TIMESTAMP WHERE name = ?",
