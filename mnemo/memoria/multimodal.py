@@ -367,7 +367,7 @@ class CLIPImageEmbedder:
             # Normaliza
             image_features = image_features / image_features.norm(dim=-1, keepdim=True)
         
-        return image_features.cpu().numpy().astype(np.float32)  # type: ignore[return-value].flatten()  # type: ignore[return-value]
+        return image_features.cpu().numpy().astype(np.float32).flatten()
     
     def embed_batch(self, image_paths: List[Union[str, Path]]) -> np.ndarray:
         """Embeddings em lote."""
@@ -410,7 +410,7 @@ class CodeBERTEmbedder:
             embedding = outputs.last_hidden_state[:, 0, :]
             embedding = embedding / embedding.norm(dim=-1, keepdim=True)
         
-        return embedding.cpu().numpy().astype(np.float32)  # type: ignore[return-value].flatten()  # type: ignore[return-value]
+        return embedding.cpu().numpy().astype(np.float32).flatten()
     
     def embed_batch(self, codes: List[str]) -> np.ndarray:
         self._load_model()
@@ -468,7 +468,7 @@ class LayoutLMEmbedder:
             embedding = outputs.last_hidden_state[:, 0, :]  # [CLS]
             embedding = embedding / embedding.norm(dim=-1, keepdim=True)
         
-        return embedding.cpu().numpy().astype(np.float32)  # type: ignore[return-value].flatten()  # type: ignore[return-value]
+        return embedding.cpu().numpy().astype(np.float32).flatten()
 
 
 class ProjectionHead:
@@ -507,7 +507,7 @@ class ProjectionHead:
             if torch.cuda.is_available():
                 tensor = tensor.cuda()
             projected = self.model(tensor)
-            return projected.cpu().numpy().flatten().astype(np.float32)  # type: ignore[return-value]
+            return projected.cpu().numpy().flatten().astype(np.float32)
 
 
 class MultimodalEmbedder:
