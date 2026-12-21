@@ -165,14 +165,12 @@ class Retain:
 
         return [(t.hash, t) for t in trechos if t.hash not in existentes]
 
-    def _gerar_embeddings_lote(self, trechos_com_hash: List[Tuple[str, Trecho]]) -> None:
+    def _gerar_embeddings_lote(self, trechos_com_hash: List[Tuple[str, Trecho]], titulo_nota: str = "") -> None:
         """Gera embeddings para um lote de trechos e grava em vetores."""
         if not trechos_com_hash:
             return
 
-        textos = [t.texto for _, t in trechos_com_hash]
-        # Embede com prefixo Título › Secção
-        textos_emb = [t.prefixo_embedding("") for _, t in trechos_com_hash]  # prefixo vazio, já está no texto
+        textos_emb = [t.prefixo_embedding(titulo_nota) for _, t in trechos_com_hash]
 
         vecs = self.provider.embed(textos_emb, input_type="passage")
         # vecs já vem normalizado
@@ -251,7 +249,7 @@ class Retain:
         pendentes = self._embeddings_pendentes_para_trechos(trechos)
         if pendentes:
             try:
-                self._gerar_embeddings_lote(pendentes)
+                self._gerar_embeddings_lote(pendentes, titulo_nota)
                 relatorio.embeddings_novos += len(pendentes)
             except Exception as e:
                 # Fica pendente: trechos_md5 não é gravado, por isso o próximo retain

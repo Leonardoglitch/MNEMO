@@ -242,9 +242,14 @@ class SemanticDiff:
         except Exception:
             return self._diff_textual(antigo, novo, arquivo)
 
-        # Extrai símbolos (funções, classes, métodos)
-        simbolos_antigos = self._extrair_simbolos_ts(tree_antigo, antigo, linguagem)
-        simbolos_novos = self._extrair_simbolos_ts(tree_novo, novo, linguagem)
+        # Se a gramática devolver uma estrutura inesperada, mantém o diff textual disponível.
+        try:
+            simbolos_antigos = self._extrair_simbolos_ts(tree_antigo, antigo, linguagem)
+            simbolos_novos = self._extrair_simbolos_ts(tree_novo, novo, linguagem)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("Falha no diff estrutural; a usar diff textual")
+            return self._diff_textual(antigo, novo, arquivo)
 
         # Compara
         mudancas = self._comparar_simbolos_ts(simbolos_antigos, simbolos_novos, arquivo, linguagem)
@@ -256,51 +261,62 @@ class SemanticDiff:
         )
 
     def _extrair_simbolos_ts(self, tree: Any, codigo: str, linguagem: str) -> Dict[str, Dict[str, Any]]:
-        """Extrai símbolos (funções, classes, métodos) da AST tree-sitter."""
+        """Extrai símbolos da AST; offsets tree-sitter são bytes UTF-8."""
         simbolos: Dict[str, Dict[str, Any]] = {}
+        dados = codigo.encode("utf-8")
+        funcoes = {"function_declaration", "generator_function_declaration", "method_definition"}
+        classes = {"class_declaration", "abstract_class_declaration"}
+        tipos_ts = {"interface_declaration": "interface", "type_alias_declaration": "type"}
+        valores_anonimos = {"arrow_function", "function_expression", "function", "generator_function"}
 
-        def extrair(node: Any, codigo: str, prefixo: str = "") -> None:
-            if node.type in ("function_declaration", "function_expression", "arrow_function", "method_definition"):
-                nome = prefixo
-                # Tenta obter o nome da função
-                for child in node.children:
-                    if child.type == "identifier":
-                        nome = codigo[child.start_byte:child.end_byte]
-                        if prefixo:
-                            nome = f"{prefixo}.{nome}"
-                        else:
-                            nome = nome
-                        break
-                else:
-                    nome = f"{prefixo}anonymous"
+        def texto(node: Any) -> str:
+            return dados[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
 
-                simbolos[nome] = {
-                    "tipo": "function",
+        def visitar(node: Any, prefixo: str = "") -> None:
+            tipo: Optional[str] = None
+            nome: Optional[str] = None
+            if node.type in funcoes:
+                tipo = "method" if node.type == "method_definition" else "function"
+                campo = node.child_by_field_name("name")
+                nome = texto(campo) if campo is not None else None
+            elif node.type in classes:
+                tipo = "class"
+                campo = node.child_by_field_name("name")
+                nome = texto(campo) if campo is not None else None
+            elif node.type in tipos_ts:
+                tipo = tipos_ts[node.type]
+                campo = node.child_by_field_name("name")
+                nome = texto(campo) if campo is not None else None
+            elif node.type == "variable_declarator":
+                valor = node.child_by_field_name("value")
+                campo = node.child_by_field_name("name")
+                if campo is not None and valor is not None and valor.type in valores_anonimos:
+                    tipo, nome = "function", texto(campo)
+                elif campo is not None and valor is not None and valor.type == "class":
+                    tipo, nome = "class", texto(campo)
+
+            novo_prefixo = prefixo
+            if tipo is not None and nome:
+                qualificado = f"{prefixo}{nome}"
+                chave = qualificado
+                sufixo = 2
+                while chave in simbolos:
+                    chave = f"{qualificado}#{sufixo}"
+                    sufixo += 1
+                simbolos[chave] = {
+                    "tipo": tipo,
                     "linha_inicio": node.start_point[0] + 1,
                     "linha_fim": node.end_point[0] + 1,
-                    "codigo": codigo[node.start_byte:node.end_byte],
+                    "codigo": texto(node),
                 }
-            elif node.type in ("class_declaration", "class_expression"):
-                for child in node.children:
-                    if child.type == "identifier":
-                        nome = f"{prefixo}{codigo[child.start_byte:child.end_byte]}"
-                        break
-                else:
-                    nome = f"{prefixo}anonymous_class"
-
-                simbolos[nome] = {
-                    "tipo": "class",
-                    "linha_inicio": node.start_point[0] + 1,
-                    "linha_fim": node.end_point[0] + 1,
-                    "codigo": codigo[node.start_byte:node.end_byte],
-                }
+                if tipo in {"class", "function", "method"}:
+                    novo_prefixo = f"{qualificado}."
 
             for child in node.children:
-                extrair(child, codigo, f"{prefixo}{nome}." if prefixo else f"{nome}.")
+                visitar(child, novo_prefixo)
 
-        root_node = tree.root_node
-        extrair(root_node, codigo)
-        return {}
+        visitar(tree.root_node)
+        return simbolos
 
     def _comparar_simbolos_ts(
         self,

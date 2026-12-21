@@ -160,7 +160,7 @@ class BranchManager:
 
             # Calcula o delta: base=ancestral, ours=base_atual (novo_pai), theirs=commit_original
             sucesso, novos_arquivos, conflitos = self.store.three_way_merge_files(
-                ancestral, novo_pai, commit_id
+                pai_original, novo_pai, commit_id
             )
 
             if not sucesso:
@@ -183,6 +183,9 @@ class BranchManager:
             (novo_pai, f"refs/heads/{branch}"),
         )
         self.store._get_connection().commit()
+        if self.store.active_branch() == branch:
+            self.store._set_head_branch(branch, novo_pai)
+            self.store._restaurar_tree(novo_pai, src)
         return True
 
     def _commits_entre(self, ancestral: str, ponta: str) -> List[str]:

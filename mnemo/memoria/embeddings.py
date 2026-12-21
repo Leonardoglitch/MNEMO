@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import time
 import urllib.error
@@ -161,7 +162,7 @@ class FakeEmbeddings:
                 vecs.append(self._cache[t])
             else:
                 # Hash determinístico -> vetor
-                h = hash(t) % (2**32)
+                h = int.from_bytes(hashlib.sha256(t.encode("utf-8")).digest()[:4], "big")
                 rng = np.random.default_rng(h)
                 v = rng.normal(size=self._dim).astype(np.float32)
                 v = v / (np.linalg.norm(v) + 1e-8)

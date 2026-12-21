@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import shutil
 import sqlite3
@@ -101,8 +102,6 @@ class GitLikeStore:
         self.db_path = self.gitlike_dir / "gitlike.db"
         self._local = threading.local()
         self._all_connections: List[sqlite3.Connection] = []  # Track all connections for cleanup
-        # Cria conexão inicial para _init_db
-        self._init_connection().row_factory = sqlite3.Row
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
@@ -120,6 +119,7 @@ class GitLikeStore:
         """Cria conexão inicial para _init_db."""
         con = sqlite3.connect(self.db_path, check_same_thread=False)
         con.row_factory = sqlite3.Row
+        self._all_connections.append(con)
         return con
 
     @property
@@ -130,6 +130,15 @@ class GitLikeStore:
     def _init_db(self) -> None:
         """Inicializa tabelas do GitLikeStore."""
         con = self._init_connection()
+        try:
+            self._init_db_connection(con)
+        finally:
+            con.close()
+            if con in self._all_connections:
+                self._all_connections.remove(con)
+
+    def _init_db_connection(self, con: sqlite3.Connection) -> None:
+        """Cria/migra o esquema numa ligação temporária que o chamador fecha."""
         # WAL mode permite leituras concorrentes com escrita + busy_timeout evita locks longos
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA busy_timeout=5000")  # 5s max wait for lock
@@ -239,22 +248,22 @@ class GitLikeStore:
             CREATE INDEX IF NOT EXISTS idx_findings_categoria ON agente_findings(categoria);
             CREATE INDEX IF NOT EXISTS idx_findings_agente ON agente_findings(agente_id);
         """)
-        self._get_connection().commit()
+        con.commit()
 
         # Migração: repositórios criados antes do repo_state têm refs mas sem HEAD
         # simbólico. Reconstroi o estado a partir de HEAD/main sem perder dados.
-        head_legacy = self._get_connection().execute(
+        head_legacy = con.execute(
             "SELECT commit_id FROM refs WHERE name = 'HEAD'"
         ).fetchone()
         if head_legacy and self._state_get("head.commit") is None:
-            main_ref = self._get_connection().execute(
+            main_ref = con.execute(
                 "SELECT commit_id FROM refs WHERE name = 'refs/heads/main'"
             ).fetchone()
             if main_ref and main_ref[0] == head_legacy[0]:
                 self._set_head_branch("main", str(main_ref[0]))
             else:
                 self._set_head_detached(str(head_legacy[0]))
-            self._get_connection().commit()
+            con.commit()
 
         # Seed initial agents if table is empty
         self._seed_agentes_especializados()
@@ -386,7 +395,43 @@ class GitLikeStore:
         self._state_set("head.ref", "")
         self._state_set("head.commit", commit_id)
 
+    def _pais_do_commit(self, commit_id: str) -> List[str]:
+        row = self._get_connection().execute(
+            "SELECT parent_ids FROM commits WHERE id = ?", (commit_id,)
+        ).fetchone()
+        return [str(x) for x in json.loads(row[0])] if row else []
+
     def resolve_ref(self, ref: str) -> Optional[str]:
+        """Resolve refs simples e sufixos ancestrais como HEAD~1 ou HEAD^2."""
+        if not ref:
+            return None
+        direto = self._resolve_ref_simples(ref)
+        if direto is not None:
+            return direto
+        match = re.fullmatch(r"(.+?)((?:[~^]\d*)+)", ref)
+        if not match:
+            return None
+        atual = self._resolve_ref_simples(match.group(1))
+        for operador, numero in re.findall(r"([~^])(\d*)", match.group(2)):
+            if atual is None:
+                return None
+            pais = self._pais_do_commit(atual)
+            if operador == "~":
+                for _ in range(int(numero) if numero else 1):
+                    if not pais:
+                        return None
+                    atual = pais[0]
+                    pais = self._pais_do_commit(atual)
+            else:
+                indice = int(numero) if numero else 1
+                if indice == 0:
+                    continue
+                if indice > len(pais):
+                    return None
+                atual = pais[indice - 1]
+        return atual
+
+    def _resolve_ref_simples(self, ref: str) -> Optional[str]:
         """Resolve branch, ref completa ou hash (com prefixo não ambíguo) para commit."""
         if not ref:
             return None
@@ -1013,7 +1058,7 @@ class GitLikeStore:
         )
         self._set_head_branch(target_branch, commit_id)
         self._get_connection().commit()
-        self._restaurar_tree(commit_id, commit_id)
+        self._restaurar_tree(commit_id, tgt)
         return {
             "status": "merged",
             "commit_id": commit_id,

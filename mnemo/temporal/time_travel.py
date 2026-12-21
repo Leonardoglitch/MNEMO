@@ -122,88 +122,48 @@ class TimeTravel:
         arquivo: str,
         ref: str = "HEAD",
     ) -> List[Dict[str, Any]]:
-        """Origem de cada linha: commit que a introduziu (mais recente primeiro).
-
-        Usa diffs reais entre cada commit e o seu pai para transportar
-        a origem das linhas através de inserções/eliminações.
-        """
+        """Origem de cada linha, transportando índices por cada revisão."""
         import difflib
 
-        commit_atual = self._resolve_ref(ref)
-        if commit_atual is None:
+        commit = self._resolve_ref(ref)
+        if commit is None:
             return []
-        conteudo_atual = self.store.read_file(commit_atual, arquivo)
-        if conteudo_atual is None:
+        conteudo = self.store.read_file(commit, arquivo)
+        if conteudo is None:
             return []
-        linhas_atuais = conteudo_atual.decode("utf-8", errors="replace").splitlines()
-
-        # Da ponta para a origem: percorre commits e atribui linhas ainda não atribuídas.
-        atribuicoes: List[Optional[str]] = [None] * len(linhas_atuais)
-        commit: Optional[str] = commit_atual
+        linhas_ponta = conteudo.decode("utf-8", errors="replace").splitlines()
+        atribuicoes: List[Optional[str]] = [None] * len(linhas_ponta)
+        indices_atuais: List[Optional[int]] = list(range(len(linhas_ponta)))
         vistos: Set[str] = set()
-        
-        # Mapeia linhas atuais para o seu índice
-        linha_para_indices: Dict[str, List[int]] = {}
-        for i, linha in enumerate(linhas_atuais):
-            linha_para_indices.setdefault(linha, []).append(i)
 
-        while commit and commit not in vistos and any(a is None for a in atribuicoes):
+        while commit and commit not in vistos and any(i is not None for i in indices_atuais):
             vistos.add(commit)
-            conteudo = self.store.read_file(commit, arquivo)
-            if conteudo is None:
-                pais = self.store._commit_parents(commit)
-                commit = pais[0] if pais else None
-                continue
-            linhas = conteudo.decode("utf-8", errors="replace").splitlines()
-            
-            # Diff entre commit atual e seu pai
             pais = self.store._commit_parents(commit)
-            if pais:
-                conteudo_pai = self.store.read_file(pais[0], arquivo)
-                if conteudo_pai is not None:
-                    linhas_pai = conteudo_pai.decode("utf-8", errors="replace").splitlines()
-                else:
-                    linhas_pai = []
-            else:
-                linhas_pai = []
-            
-            # Diff entre commit e pai
-            diff = difflib.SequenceMatcher(None, linhas_pai, linhas).get_opcodes()
-            
-            # Mapeia índices do commit atual para índices do pai
-            idx_atual = 0
-            for tag, i1, i2, j1, j2 in diff:
-                if tag == 'equal':
-                    # Linhas iguais: mantêm a atribuição do commit atual
-                    for k in range(i1, i2):
-                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
-                            atribuicoes[idx_atual] = commit
-                        idx_atual += 1
-                elif tag == 'insert':
-                    # Linhas novas neste commit: atribuem a este commit
-                    for k in range(j1, j2):
-                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
-                            atribuicoes[idx_atual] = commit
-                        idx_atual += 1
-                elif tag == 'delete':
-                    # Linhas eliminadas: saltar no commit atual
-                    idx_atual += i2 - i1
-                elif tag == 'replace':
-                    # Linhas substituídas: atribui ao commit atual
-                    for k in range(i1, i2):
-                        if idx_atual < len(linhas_atuais) and atribuicoes[idx_atual] is None:
-                            atribuicoes[idx_atual] = commit
-                    idx_atual += i2 - i1
+            pai = pais[0] if pais else None
+            conteudo_atual = self.store.read_file(commit, arquivo) or b""
+            conteudo_pai = self.store.read_file(pai, arquivo) if pai else None
+            atuais = conteudo_atual.decode("utf-8", errors="replace").splitlines()
+            anteriores = conteudo_pai.decode("utf-8", errors="replace").splitlines() if conteudo_pai else []
+            indices_pai: List[Optional[int]] = [None] * len(anteriores)
 
-            # Avança para o pai
-            pais = self.store._commit_parents(commit)
-            commit = pais[0] if pais else None
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, anteriores, atuais).get_opcodes():
+                if tag == "equal":
+                    for i, j in zip(range(i1, i2), range(j1, j2)):
+                        if j < len(indices_atuais):
+                            indices_pai[i] = indices_atuais[j]
+                else:
+                    for j in range(j1, j2):
+                        indice_ponta = indices_atuais[j] if j < len(indices_atuais) else None
+                        if indice_ponta is not None and atribuicoes[indice_ponta] is None:
+                            atribuicoes[indice_ponta] = commit
+
+            indices_atuais = indices_pai
+            commit = pai
 
         return [
             {"linha": i + 1, "texto": linha, "commit": autor or None}
-            for i, (linha, autor) in enumerate(zip(linhas_atuais, atribuicoes))
+            for i, (linha, autor) in enumerate(zip(linhas_ponta, atribuicoes))
         ]
-
     def bisect(
         self,
         inicio: str,
