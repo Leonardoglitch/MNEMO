@@ -58,6 +58,14 @@ def executar_perfil(
         if raiz != destino and raiz not in destino.parents:
             raise ValueError(f"Diretório de teste fora do permitido: {diretorio}")
 
+    # Keep only process/runtime settings needed to launch Python and tools;
+    # project credentials must not flow into code executed by a test profile.
+    nomes_ambiente = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+        "HOME", "USERPROFILE", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME",
+    }
+    ambiente = {k: v for k, v in os.environ.items() if k.upper() in nomes_ambiente}
+    ambiente["PYTHONDONTWRITEBYTECODE"] = "1"
     resultado = subprocess.run(
         PERFIS[perfil],
         shell=False,
@@ -65,7 +73,7 @@ def executar_perfil(
         capture_output=True,
         text=True,
         timeout=timeout,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        env=ambiente,
     )
     return {
         "stdout": resultado.stdout[-2000:],

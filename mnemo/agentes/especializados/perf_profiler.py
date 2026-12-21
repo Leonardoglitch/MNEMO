@@ -437,6 +437,12 @@ class PerfProfilerAgent(SpecializedAgent):
 
         if not alvo:
             return {"output": {"erro": "Target não especificado"}, "metricas": {}}
+        try:
+            duration = int(duration)
+        except (TypeError, ValueError):
+            return {"output": {"erro": "Duration deve ser um inteiro entre 1 e 300"}, "metricas": {}}
+        if not 1 <= duration <= 300:
+            return {"output": {"erro": "Duration deve ser um inteiro entre 1 e 300"}, "metricas": {}}
         if profiler not in PROFILERS or seco:
             return {
                 "output": {
@@ -446,12 +452,27 @@ class PerfProfilerAgent(SpecializedAgent):
                 "metricas": {},
             }
         target = str(alvo)
-        if not (target.isdigit() or (target.endswith(".py") and ".." not in target and not Path(target).is_absolute())):
+        if not (target.isdigit() or (target.endswith(".py") and not Path(target).is_absolute())):
             return {"output": {"erro": "Alvo de profiling inválido"}, "metricas": {}}
+
+        if profiler != "py-spy":
+            return {"output": {"erro": f"Profiler não suportado nesta ação: {profiler}"}, "metricas": {}}
+
+        raiz = Path(input_data.get("codebase_path", ".")).resolve()
+        if not target.isdigit():
+            alvo_path = (raiz / target).resolve()
+            try:
+                alvo_path.relative_to(raiz)
+            except ValueError:
+                return {"output": {"erro": "Alvo fora do codebase permitido"}, "metricas": {}}
+            if not alvo_path.is_file():
+                return {"output": {"erro": "Ficheiro alvo não existe"}, "metricas": {}}
+            target = str(alvo_path)
 
         try:
             if profiler == "py-spy":
-                cmd = [PROFILERS[profiler], "record", "-o", "/tmp/profile.svg", "--duration", str(duration)]
+                output_path = Path(tempfile.mkdtemp(prefix="mnemo-profile-")) / "profile.svg"
+                cmd = [PROFILERS[profiler], "record", "-o", str(output_path), "--duration", str(duration)]
                 if target.isdigit():
                     cmd.extend(["--pid", target])
                 else:
@@ -462,7 +483,7 @@ class PerfProfilerAgent(SpecializedAgent):
                 if result.returncode == 0:
                     return {
                         "output": {
-                            "profile_svg": "/tmp/profile.svg",
+                            "profile_svg": str(output_path),
                             "message": "Profile gerado com sucesso",
                         },
                         "metricas": {"duration": duration},
@@ -529,28 +550,39 @@ class PerfProfilerAgent(SpecializedAgent):
                 "metricas": {},
             }
         target = str(alvo)
-        if not (target.isdigit() or (target.endswith(".py") and ".." not in target and not Path(target).is_absolute())):
+        if not (target.isdigit() or (target.endswith(".py") and not Path(target).is_absolute())):
             return {"output": {"erro": "Alvo de profiling inválido"}, "metricas": {}}
+
+        raiz = Path(input_data.get("codebase_path", ".")).resolve()
+        if not target.isdigit():
+            alvo_path = (raiz / target).resolve()
+            try:
+                alvo_path.relative_to(raiz)
+            except ValueError:
+                return {"output": {"erro": "Alvo fora do codebase permitido"}, "metricas": {}}
+            if not alvo_path.is_file():
+                return {"output": {"erro": "Ficheiro alvo não existe"}, "metricas": {}}
+            target = str(alvo_path)
 
         try:
             if herramienta == "memray":
-                cmd = [PROFILERS[herramienta], "run", "-o", "/tmp/memray.bin"]
-                if target.endswith(".py"):
-                    cmd.extend(["python", target])
+                output_path = Path(tempfile.mkdtemp(prefix="mnemo-memray-")) / "profile.bin"
+                if target.isdigit():
+                    cmd = [PROFILERS[herramienta], "attach", "-o", str(output_path), "--duration", "60", target]
                 else:
-                    cmd.extend(["--pid", target])
+                    cmd = [PROFILERS[herramienta], "run", "-o", str(output_path), target]
 
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
                 
                 if result.returncode == 0:
                     # memray tree /tmp/memray.bin
                     tree_result = subprocess.run(
-                        ["memray", "tree", "/tmp/memray.bin"],
+                        ["memray", "tree", str(output_path)],
                         capture_output=True, text=True
                     )
                     return {
                         "output": {
-                            "memory_profile": "/tmp/memray.bin",
+                            "memory_profile": str(output_path),
                             "tree_output": tree_result.stdout,
                         },
                         "metricas": {"tool": "memray"},

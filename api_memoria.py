@@ -261,7 +261,7 @@ def _carregar_env(caminho: str = ".env") -> None:
                 if not linha or linha.startswith("#") or "=" not in linha:
                     continue
                 chave, valor = linha.split("=", 1)
-                os.environ[chave.strip()] = valor.strip().strip("'\"")
+                os.environ.setdefault(chave.strip(), valor.strip().strip("'\""))
     except FileNotFoundError:
         pass
 
@@ -347,8 +347,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     app.state.servicos = servicos
 
     # Autenticação opcional: se MNEMO_API_TOKEN estiver definido, todas as rotas
-    # exceto /health exigem o token. Sem token, mantém-se o uso local (loopback).
+    # exceto /health exigem o token. Sem token, só clientes locais são aceites.
     api_token = os.environ.get("MNEMO_API_TOKEN")
+    permitir_remoto = os.environ.get("MNEMO_ALLOW_REMOTE") == "1"
+    hosts_locais = {"127.0.0.1", "::1", "localhost", "testclient"}
     bearer = HTTPBearer(auto_error=False)
 
     def verificar_token(
@@ -363,6 +365,13 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
     @app.middleware("http")
     async def autenticacao(request: Request, call_next: Any) -> Any:
+        if api_token is None and not permitir_remoto and request.url.path != "/health":
+            cliente = request.client.host if request.client else ""
+            if cliente not in hosts_locais:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Acesso remoto recusado: defina MNEMO_API_TOKEN ou MNEMO_ALLOW_REMOTE=1"},
+                )
         if api_token is not None and request.url.path != "/health":
             hdr = request.headers.get("authorization", "")
             if not hdr.startswith("Bearer ") or not hmac.compare_digest(hdr[7:], api_token):
@@ -1176,6 +1185,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
 
 # Instância para `uvicorn api_memoria:app`. Os serviços só são construídos no arranque
 # (lifespan), nunca ao importar o módulo.
+# Load .env before criar_app captures the authentication policy. Uvicorn imports
+# this module directly, so relying on the __main__ entry point is too late.
+_carregar_env()
 app = criar_app()
 
 

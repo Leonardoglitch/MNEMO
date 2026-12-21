@@ -133,7 +133,7 @@ def test_{nome}_integration({fixtures}):
 
         try:
             if action == "generate":
-                result = await self._generate_tests(input_data)
+                result = await self._generate_tests(input_data, seco=task.dry_run)
             elif action == "coverage":
                 result = await self._analyze_coverage(input_data, seco=task.dry_run)
             elif action == "property":
@@ -168,7 +168,7 @@ def test_{nome}_integration({fixtures}):
                 tempo_ms=tempo_ms,
             )
 
-    async def _generate_tests(self, input_data: Dict) -> Dict[str, Any]:
+    async def _generate_tests(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
         """Gera testes unitários para código."""
         codebase_path = input_data.get("codebase_path", ".")
         target_files = input_data.get("files", [])
@@ -184,12 +184,15 @@ def test_{nome}_integration({fixtures}):
             "por_tipo": defaultdict(int),
         }
 
+        root = Path(codebase_path).resolve()
         files_to_process = target_files if target_files else \
-            [str(f) for f in Path(codebase_path).rglob("*.py") if "__pycache__" not in str(f)]
+            [str(f) for f in root.rglob("*.py") if "__pycache__" not in str(f)]
 
         for filepath in files_to_process:
+            source_path = Path(filepath).resolve()
+            source_path.relative_to(root)
             try:
-                content = Path(filepath).read_text(encoding="utf-8")
+                content = source_path.read_text(encoding="utf-8")
                 metricas["arquivos_analisados"] += 1
                 
                 tests = self._gerar_testes_arquivo(filepath, content, framework, test_types)
@@ -204,13 +207,16 @@ def test_{nome}_integration({fixtures}):
 
         # Salva testes se output_dir especificado
         saved_files = []
-        if output_dir and all_tests:
-            saved_files = self._salvar_testes(all_tests, output_dir, framework)
+        if output_dir and all_tests and not seco:
+            destino = (root / output_dir).resolve() if not Path(output_dir).is_absolute() else Path(output_dir).resolve()
+            destino.relative_to(root)
+            saved_files = self._salvar_testes(all_tests, str(destino), framework)
 
         return {
             "output": {
                 "tests": [t.__dict__ for t in all_tests],
                 "saved_files": saved_files,
+                "dry_run": seco,
                 "summary": self._gerar_resumo_testes(all_tests),
             },
             "metricas": dict(metricas),
@@ -519,6 +525,8 @@ def test_{func_name}_edge_cases(input_val):
             rel_path = Path(arquivo_alvo)
             test_filename = f"test_{rel_path.stem}.py"
             test_filepath = output_path / test_filename
+            if test_filepath.exists():
+                raise FileExistsError(f"O teste já existe e não será substituído: {test_filepath}")
 
             # Header
             if framework == "pytest":
@@ -579,6 +587,7 @@ def test_{func_name}_edge_cases(input_val):
                 "pytest_cov",
                 cwd=Path(codebase_path),
                 timeout=120,
+                raiz_permitida=Path(codebase_path),
                 seco=seco,
             )
             if resultado["returncode"] == 0:

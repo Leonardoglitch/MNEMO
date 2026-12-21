@@ -633,21 +633,8 @@ class RefactorAgent(SpecializedAgent):
         }
 
     def _aplicar_refatoracao(self, action: RefactorAction) -> bool:
-        """Aplica refatoração no arquivo (simplificado - usa libcst/rope em produção)."""
-        # Em produção, usaria libcst ou rope para transformação segura
-        # Aqui apenas simula
-        filepath = Path(action.arquivo)
-        if not filepath.exists():
-            return False
-        
-        # Backup
-        backup = filepath.with_suffix(".py.bak")
-        filepath.rename(backup)
-        
-        # TODO: Aplicar transformação real
-        # Por ora, restaura backup
-        backup.rename(filepath)
-        return True
+        """Não anuncia sucesso enquanto não existir transformação implementada."""
+        return False
 
     async def _verify_tests(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
         """Verifica se testes passam após refatoração.
@@ -659,12 +646,14 @@ class RefactorAgent(SpecializedAgent):
 
         perfil = input_data.get("perfil_teste", "pytest")
         test_path = input_data.get("test_path")  # apenas como cwd validado
+        raiz_permitida = Path(input_data.get("codebase_path", ".")).resolve()
 
         try:
             resultado = executar_perfil(
                 perfil,
                 cwd=Path(test_path) if test_path else None,
                 timeout=120,
+                raiz_permitida=raiz_permitida,
                 seco=seco,
             )
             passed = resultado["returncode"] == 0
