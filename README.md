@@ -2,7 +2,7 @@
 
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
-![Tests](https://img.shields.io/badge/tests-235%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-276%20passing-brightgreen)
 ![Mypy](https://img.shields.io/badge/mypy--strict-core%20project-blue)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -153,7 +153,8 @@ python chat.py
 
 ```bash
 python -m pytest tests/ -v
-# 235 testes: permissões, índice, modelo NVIDIA, chat, ferramentas, UI, config, histórico, tags, tags, agentes, temporal, agentes especializados
+# 276 testes: ver secção "Estrutura de Testes"
+# A suite é idempotente: pode ser executada duas vezes seguidas sem limpeza.
 ```
 
 ## Desenvolvimento
@@ -161,33 +162,39 @@ python -m pytest tests/ -v
 ### Type Checking (mypy)
 
 ```bash
-# Projeto completo — strict mode passa em tudo
-python -m mypy --strict mnemo/ chat.py chat_ui.py config.py
+# Os módulos alterados passam em mypy strict:
+python -m mypy mnemo/temporal/git_like.py mnemo/temporal/branching.py \
+  mnemo/temporal/time_travel.py mnemo/temporal/diff_semantico.py \
+  mnemo/tarefas.py mnemo/indexador.py
+# O projeto completo ainda tem erros de tipagem pendentes (baseline ~351).
+# CI: pyflakes, pytest (2x) e mypy (não bloqueante).
 ```
-
-Todos os erros de tipo foram corrigidos. O projeto passa em `mypy --strict` sem erros.
 
 ### Estrutura de Testes
 
 ```
 tests/
-├── test_permissoes.py           # Whitelist, path traversal
-├── test_armazenamento.py        # CRUD, backups, lixo
-├── test_indexador.py            # FTS5, reindexação, diacríticos
-├── test_ferramentas.py          # 5 ferramentas do agente
-├── test_modelo_nvidia.py        # Cliente HTTP, streaming
+├── test_agentes.py              # Agentes autónomos F12
+├── test_agentes_especializados.py  # CodeReviewer, Research, Architect, etc.
+├── test_api.py                  # API FastAPI (health, retain, recall, reflect)
 ├── test_chat.py                 # Loop tool-calling, comandos
-├── test_chat_ui.py              # UI, formatação, TUI histórico
-├── test_config.py               # Config persistente, validação
-├── test_historico.py            # Histórico: TUI, busca, filtros, export/import, autocomplete
-├── test_tags.py                 # Tags: armazenamento, indexador, ferramentas, integração (26 testes)
-├── test_temporal.py             # GitLikeStore, branching, time_travel, diff_semantico (23 testes)
-├── test_agentes_especializados.py  # CodeReviewer, Research, Architect, DocWriter, Security, Perf, TestGen, Refactor (21 testes)
-├── test_agentes.py              # Agentes autônomos F12 (23 testes)
-└── test_colaborativo.py         # Workspace, sync, conflicts (14 testes)
+├── test_ferramentas.py          # Ferramentas do agente
+├── test_historico.py            # Histórico: TUI, busca, filtros, export/import
+├── test_indexador.py            # FTS5, reindexação, diacríticos
+├── test_modelo_nvidia.py        # Cliente HTTP, streaming
+├── test_recall_avancado.py      # Filtros, ranking, explicabilidade
+├── test_recall_vetorial.py      # Pesquisa vetorial
+├── test_reflect_consolidacao.py # Consolidação de reflexões
+├── test_regressoes_relatorio.py # Regressões (1ª auditoria)
+├── test_regressoes_relatorio2.py # Regressões (2ª auditoria)
+├── test_auditoria3.py           # Regressões (3ª auditoria)
+├── test_retain_deteccao.py      # Deteção de alterações
+├── test_tags.py                 # Tags: armazenamento, indexador, ferramentas
+├── test_temporal.py             # GitLikeStore, branching, time_travel, diff
+└── test_timeline.py             # Linha temporal
 ```
 
-**Total: 235 testes**
+**Total: 276 testes** (confirmado por execução real)
 
 ### Convenções de Código
 

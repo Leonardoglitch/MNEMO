@@ -36,6 +36,10 @@ plan.md
 # Scripts temporários de debug BD
 check_db*.py
 
+# Testes gerados (não devem ser commitados nem recolhidos pelo pytest)
+tests/generated/
+repro_*.py
+
 # Artefactos de runtime SQLite
 *.db
 *.db-shm

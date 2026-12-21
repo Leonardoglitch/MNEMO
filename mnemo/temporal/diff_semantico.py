@@ -16,6 +16,11 @@ try:
     TREE_SITTER_AVAILABLE = True
 except ImportError:
     TREE_SITTER_AVAILABLE = False
+    import logging
+    logging.getLogger(__name__).warning(
+        "tree-sitter não disponível: diff JS/TS usa fallback textual. "
+        "Instale o extra 'ts' para análise estrutural."
+    )
 
 
 class TipoMudanca(Enum):

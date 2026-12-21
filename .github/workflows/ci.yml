@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [retain-recall-reflect]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Instalar dependências
+        run: |
+          pip install -e ".[dev,ts]"
+          pip install pyflakes
+      - name: Verificar nomes indefinidos
+        run: |
+          out=$(python -m pyflakes $(git ls-files '*.py') | grep -i 'undefined name' || true)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+      - name: Testes (1ª execução)
+        run: python -m pytest -q
+      - name: Testes (2ª execução — idempotência)
+        run: python -m pytest -q
+      - name: Tipagem (baseline, não bloqueante)
+        continue-on-error: true
+        run: python -m mypy mnemo api_memoria.py chat.py --ignore-missing-imports

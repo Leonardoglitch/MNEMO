@@ -7,6 +7,18 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não Lançado]
 
+### Segurança e correções (terceira auditoria, 2026-12-19)
+- Eliminada execução arbitrária de comandos via agentes (`refactor`, `perf_profiler`, `test_generator`): apenas perfis registados, `shell=False`, `dry_run` respeitado
+- API com autenticação opcional via `MNEMO_API_TOKEN` (excepto `/health`); aviso quando exposta fora de loopback
+- `POST /memoria/limpar` exige `?confirm=true`
+- Corrigidos 12 nomes indefinidos em runtime (pyflakes 38 → 0)
+- API arranca sem chave NVIDIA/rede com embeddings locais
+- Recall: FTS5 com OR e stopwords, títulos indexados, índice vetorial carregado no arranque, cache de permissões, datas inválidas → 422
+- Validação de nomes de branch; commits parciais (`arquivos`) rejeitados com 422
+- Suite de testes idempotente (`tests/generated` excluído)
+- Extras `ts`/`dev` declarados, workflow CI com pyflakes + pytest (2x) + mypy
+- README atualizado (276 testes, ficheiros reais); `gitlike.db` removido do tracking
+
 ### Adicionado
 - Sistema de histórico navegável com TUI interativa (`/historico`)
 - Filtros de histórico por data (`--since`, `--until`) e modelo (`--model`)

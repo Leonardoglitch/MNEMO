@@ -21,8 +21,9 @@
 ## Testes Finais (Todas as Fases)
 
 ```
-235 testes passam
-mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erros esperados - deps opcionais não instaladas)
+276 testes passam (confirmado por execução real, suite idempotente)
+pyflakes: 0 undefined names
+mypy strict: limpo nos módulos alterados (baseline global pendente)
 ```
 
 | Fase | Testes Adicionados |
@@ -62,8 +63,8 @@ mypy --strict: 22 arquivos OK (multimodal.py/agentes/colaborativo/temporal: erro
 
 **Nota:** Erros mypy em `multimodal.py`, `agentes/`, `colaborativo/`, `temporal/` são esperados - dependem de dependências opcionais (torch, transformers, fitz, pdfplumber, PIL, pytesseract, torch.nn, y-py, automerge, tree-sitter) não instaladas no ambiente de teste. O core (22 outros arquivos) passa mypy --strict com 0 erros.
 
-**Status dos Testes (2026-12-15):**
-- **235 testes unitários passam** ✅ (235/235)
+**Status dos Testes (2026-12-20):**
+- **276 testes unitários passam** ✅ (276/276)
 - **23 testes temporais (F14)** ✅
 - **21 testes agentes especializados (F15)** ✅
 - **Smoke test k6** ✅ (30s, 1 VU)
