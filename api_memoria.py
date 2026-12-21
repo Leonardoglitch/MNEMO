@@ -1118,6 +1118,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         info = get_agente_info(agent_id)
         if info is None:
             raise HTTPException(404, f"Agente não encontrado: {agent_id}")
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
         with s.git.read_lock if hasattr(s.git, 'read_lock') else s.write_lock:
             rows = s.git._get_connection().execute(
                 """SELECT task_id, agente_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, 
@@ -1153,7 +1155,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         info = get_agente_info(agent_id)
         if info is None:
             raise HTTPException(404, f"Agente não encontrado: {agent_id}")
-        
+        if s.git is None:
+            raise HTTPException(503, "GitLikeStore não inicializado")
+
         row = s.git._get_connection().execute(
             """SELECT task_id, agente_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run,
                       criado_em, concluido_em
