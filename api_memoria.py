@@ -20,6 +20,7 @@ Arranque:  uvicorn api_memoria:app --host 127.0.0.1 --port 8000
 from __future__ import annotations
 
 import json
+import hmac
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +33,7 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mnemo.armazenamento import Armazenamento
 from mnemo.indexador import Indexador
@@ -127,8 +128,7 @@ class AgenteExecutarRequest(BaseModel):
     task_id: str
     input: Dict[str, Any]
     dry_run: bool = True
-    timeout_seg: int = 300
-    sync: bool = True
+    timeout_seg: int = Field(default=300, ge=1, le=3600)
 
 
 class AgenteInfoResponse(BaseModel):
@@ -365,7 +365,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     async def autenticacao(request: Request, call_next: Any) -> Any:
         if api_token is not None and request.url.path != "/health":
             hdr = request.headers.get("authorization", "")
-            if not hdr.startswith("Bearer ") or hdr[7:] != api_token:
+            if not hdr.startswith("Bearer ") or not hmac.compare_digest(hdr[7:], api_token):
                 return JSONResponse(status_code=401, content={"detail": "Token de API inválido ou ausente"})
         return await call_next(request)
 
@@ -535,7 +535,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
         background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> Dict[str, Any]:
-        """Sincroniza todo o vault (retain_vault). Operação longa - executa em background por padrão (sync=false)."""
+        """Sincroniza o vault. Use sync=false para executar em background."""
         
         def _retain_vault_bg():
             with s.write_lock:
@@ -579,7 +579,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
         background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> List[Dict[str, Any]]:
-        """Extrai memórias de uma conversa via LLM; grava-as como rascunhos. Operação longa - executa em background por padrão (sync=false)."""
+        """Extrai memórias de uma conversa via LLM; grava-as como rascunhos. Use sync=false para background."""
         if s.cliente_llm is None:
             raise HTTPException(503, "LLM não configurado (falta NVIDIA_API_KEY?)")
         
@@ -605,7 +605,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         sync: bool = Query(True, description="Executar sincronamente (padrão: true para compatibilidade)"),
         background_tasks: BackgroundTasks = BackgroundTasks()
     ) -> List[Dict[str, Any]]:
-        """Consolida observações/opiniões por entidade (refletir_conversa). Operação longa - executa em background por padrão (sync=false)."""
+        """Consolida observações/opiniões por entidade. Use sync=false para background."""
         if s.cliente_llm is None:
             raise HTTPException(503, "LLM não configurado (falta NVIDIA_API_KEY?)")
         
@@ -736,9 +736,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         return {"status": "committed", "commit_id": commit_id}
 
     @app.get("/memoria/tasks")
-    def listar_tasks(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
-        """Lista todas as tarefas em background e os seus estados."""
-        return {"tasks": s.task_manager.list()}
+    def listar_tasks(s: Servicos = Depends(obter_servicos), limite: int = Query(100, ge=1, le=500)) -> Dict[str, Any]:
+        """Lista tarefas recentes, no máximo limite registos."""
+        return {"tasks": s.task_manager.list()[:limite]}
 
     @app.get("/memoria/tasks/{task_id}")
     def detalhe_task(task_id: str, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
@@ -1054,17 +1054,43 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             )
             return {"status": "started", "task_id": task_id, "message": f"Agente {agent_id} iniciado em background"}
         
-        # Modo síncrono (padrão para compatibilidade)
+        # Modo síncrono: persiste também o estado terminal no histórico.
         import asyncio
+        with s.write_lock:
+            existente = s.git._get_connection().execute(
+                "SELECT 1 FROM agente_especializado_execucoes WHERE task_id = ?", (task_id,)
+            ).fetchone()
+            if existente:
+                raise HTTPException(409, f"task_id já existe: {task_id}")
+            s.git._get_connection().execute(
+                """INSERT INTO agente_especializado_execucoes
+                   (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em)
+                   VALUES (?, ?, ?, '{}', '[]', '{}', 'running', NULL, 0, ?, CURRENT_TIMESTAMP)""",
+                (agent_id, task_id, json.dumps(pedido.input), pedido.dry_run),
+            )
+            s.git._get_connection().commit()
         try:
             result = asyncio.run(asyncio.wait_for(
                 agent.execute_specialized(task),
                 timeout=pedido.timeout_seg
             ))
         except asyncio.TimeoutError:
+            with s.write_lock:
+                s.git._get_connection().execute("UPDATE agente_especializado_execucoes SET status='failed', erro=?, concluido_em=CURRENT_TIMESTAMP WHERE task_id=?", (f"Timeout após {pedido.timeout_seg}s", task_id))
+                s.git._get_connection().commit()
             raise HTTPException(408, f"Timeout após {pedido.timeout_seg}s")
         except Exception as e:
+            with s.write_lock:
+                s.git._get_connection().execute("UPDATE agente_especializado_execucoes SET status='failed', erro=?, concluido_em=CURRENT_TIMESTAMP WHERE task_id=?", (str(e), task_id))
+                s.git._get_connection().commit()
             raise HTTPException(500, f"Erro ao executar agente: {e}")
+
+        with s.write_lock:
+            s.git._get_connection().execute(
+                """UPDATE agente_especializado_execucoes SET output=?, findings=?, metricas=?, status=?, erro=?, tempo_ms=?, concluido_em=CURRENT_TIMESTAMP WHERE task_id=?""",
+                (json.dumps(result.output), json.dumps(result.findings), json.dumps(result.metricas), result.status, result.erro, result.tempo_ms, task_id),
+            )
+            s.git._get_connection().commit()
 
         return {
             "task_id": result.task_id,

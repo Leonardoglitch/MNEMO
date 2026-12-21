@@ -54,9 +54,10 @@ class TaskRecord:
 class TaskManager:
     """Registo thread-safe e persistente de tarefas em background."""
 
-    def __init__(self, db_path: Optional[str] = None, max_pendentes: int = 100) -> None:
+    def __init__(self, db_path: Optional[str] = None, max_pendentes: int = 100, max_historico: int = 500) -> None:
         self._lock = threading.RLock()
         self._max_pendentes = max_pendentes
+        self._max_historico = max_historico
         self._fechado = False
         self._futures: Dict[str, Future[Any]] = {}
         self._con: Optional[sqlite3.Connection] = None
@@ -108,6 +109,26 @@ class TaskManager:
             ),
         )
         self._con.commit()
+        self._limpar_historico()
+
+    def _limpar_historico(self) -> None:
+        """Mantém até max_historico registos terminados, preservando tarefas ativas."""
+        if self._con is not None:
+            self._con.execute(
+                "DELETE FROM tarefas WHERE task_id IN ("
+                "SELECT task_id FROM tarefas WHERE status NOT IN ('pending','running') "
+                "ORDER BY criado_em DESC LIMIT -1 OFFSET ?) ",
+                (self._max_historico,),
+            )
+            self._con.commit()
+        else:
+            terminadas = sorted(
+                (r for r in self._tasks.values() if r.status not in {"pending", "running"}),
+                key=lambda r: r.criado_em,
+                reverse=True,
+            )
+            for rec in terminadas[self._max_historico:]:
+                self._tasks.pop(rec.task_id, None)
 
     def _carregar(self, task_id: str) -> Optional[TaskRecord]:
         if self._con is None:
@@ -215,7 +236,7 @@ class TaskManager:
                 return [r.to_dict() for r in self._tasks.values()]
             rows = self._con.execute(
                 "SELECT task_id, tipo, status, criado_em, iniciado_em, concluido_em, resultado, erro "
-                "FROM tarefas ORDER BY criado_em DESC"
+                "FROM tarefas ORDER BY criado_em DESC LIMIT ?", (self._max_historico + self._max_pendentes,)
             ).fetchall()
             return [
                 TaskRecord(
