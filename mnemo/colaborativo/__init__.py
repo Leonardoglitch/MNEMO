@@ -1,5 +1,7 @@
 """Módulo Colaborativo - Memória Compartilhada, Sync, Conflitos."""
 
+from typing import Any, Optional
+
 from mnemo.colaborativo.models import (
     Workspace,
     WorkspaceConfig,
@@ -73,8 +75,6 @@ def reset_colaborativo() -> None:
     _conflict_resolver = None
     _crdt_manager = None
 
-
-from typing import Any, Optional
 
 __all__ = [
     # Models
