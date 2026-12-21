@@ -411,17 +411,44 @@ def add(a: int, b: int) -> int:
                 id="t1",
                 agent_id="test_generator",
                 input={
-                    "action": "generate", "files": [str(src)], "framework": "pytest",
+                    "action": "generate", "codebase_path": tmpdir, "files": [str(src)], "framework": "pytest",
                     "output_dir": str(Path(tmpdir) / "generated"),
                 },
             )
             result = await agent.execute_specialized(task)
 
-            # Agent executa sem crash
-            assert result.status in ("completed", "failed")
-            if result.status == "completed":
-                tests = result.output.get("tests", [])
-                assert isinstance(tests, list)
+            assert result.status == "completed"
+            assert result.output["output"]["tests"]
+            assert result.output["output"]["saved_files"] == []
+            assert not (Path(tmpdir) / "generated").exists()
+
+    @pytest.mark.asyncio
+    async def test_generate_writes_only_when_not_dry_run(self, agent):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = Path(tmpdir) / "math.py"
+            src.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            task = AgentTask(
+                id="t-write", agent_id="test_generator",
+                input={"action": "generate", "codebase_path": tmpdir, "files": [str(src)]},
+                dry_run=False,
+            )
+            result = await agent.execute_specialized(task)
+            assert result.status == "completed"
+            assert result.output["output"]["saved_files"]
+
+    @pytest.mark.asyncio
+    async def test_generate_rejects_output_outside_codebase(self, agent):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src = Path(tmpdir) / "math.py"
+            src.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            task = AgentTask(
+                id="t-path", agent_id="test_generator",
+                input={"action": "generate", "codebase_path": tmpdir, "files": [str(src)],
+                       "output_dir": str(Path(tmpdir).parent / "outside")},
+                dry_run=False,
+            )
+            result = await agent.execute_specialized(task)
+            assert result.status == "failed"
 
 
 class TestRefactorAgent:
@@ -432,6 +459,18 @@ class TestRefactorAgent:
         agent = create_specialized_agent("refactor", memoria_fake)
         agent.git_store = MagicMock()
         return agent
+
+    def test_refactor_nao_declara_sucesso_sem_transformacao(self, agent, tmp_path):
+        from mnemo.agentes.especializados.refactor import RefactorAction
+        source = tmp_path / "sample.py"
+        source.write_text("value = 1\n", encoding="utf-8")
+        action = RefactorAction(
+            tipo="rename", arquivo=str(source), linha_inicio=1, linha_fim=1,
+            descricao="rename", codigo_original="value", codigo_refatorado="renamed",
+            risco="low",
+        )
+        assert agent._aplicar_refatoracao(action) is False
+        assert source.read_text(encoding="utf-8") == "value = 1\n"
 
     @pytest.mark.asyncio
     async def test_plan_extract_method(self, agent):

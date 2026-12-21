@@ -197,6 +197,8 @@ class ChatUI:
             "/salvar", "/historico", "/vault", "/modelo",
             "/limpar", "/config", "/ajuda", "/status",
             "/new", "/delete", "/historico limpar",
+            "/tag", "/tags", "/memoria", "/git", "/agente",
+            "/memorizar", "/confirmar", "/rejeitar", "/refletir", "/timeline",
             "sair", "exit", "quit"
         ]
         self._base_commands = base_commands

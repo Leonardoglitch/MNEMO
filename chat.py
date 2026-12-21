@@ -966,7 +966,7 @@ def main() -> None:
                 
                 elif sub == "merge":
                     if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF|SQUASH|REBASE]")
+                        ui.console.print("[warning]Uso:[/warning] /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]")
                         continue
                     branch = parts[2]
                     strategy = "AUTO"
@@ -981,11 +981,15 @@ def main() -> None:
                         ui.console.print(f"[error]Estratégia inválida: {strategy}[/error]")
                         ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
                         continue
-                    resultado = git_store.merge(branch, strategy_enum.value)
+                    from mnemo.temporal import BranchManager
+                    resultado_merge = BranchManager(git_store).merge(branch, git_store.active_branch() or "main", strategy_enum)
+                    if not resultado_merge.sucesso:
+                        ui.console.print(f"[error]Merge falhou: {resultado_merge.mensagem}[/error]")
+                        continue
                     ui.console.print("[success]Merge realizado[/success]")
                     ui.console.print(f"  Branch: {branch}")
                     ui.console.print(f"  Estratégia: {strategy}")
-                    ui.console.print(f"  Resultado: {resultado}")
+                    ui.console.print(f"  Resultado: {resultado_merge}")
                     continue
                 
                 elif sub == "rebase":
@@ -993,9 +997,12 @@ def main() -> None:
                         ui.console.print("[warning]Uso:[/warning] /git rebase <onto>")
                         continue
                     onto = parts[2]
-                    # TODO: implementar rebase real no BranchManager
-                    resultado = git_store.merge(onto, "REBASE")
-                    ui.console.print("[success]Rebase realizado (simulado via merge)[/success]")
+                    from mnemo.temporal import BranchManager
+                    branch_atual = git_store.active_branch()
+                    if not branch_atual or not BranchManager(git_store).rebase(branch_atual, onto):
+                        ui.console.print("[error]Rebase falhou (branch inválida ou conflitos)[/error]")
+                        continue
+                    ui.console.print("[success]Rebase realizado[/success]")
                     ui.console.print(f"  Sobre: {onto}")
                     ui.console.print(f"  Resultado: {resultado}")
                     continue
@@ -1248,7 +1255,7 @@ def main() -> None:
                         ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
                         continue
                     ui.console.print(f"[info]Histórico do agente {agent_id}[/info]")
-                    ui.console.print("[muted]Requer implementação de persistência no banco de dados[/muted]")
+                    ui.console.print("[muted]O histórico persistido está disponível na API; a TUI ainda não o apresenta.[/muted]")
                     continue
                 
                 else:
@@ -1362,7 +1369,7 @@ def main() -> None:
                             ui.console.print(f"[error]{erro}[/error]")
                     # Limpa apenas os confirmados com sucesso; mantém os que falharam.
                     for caminho in caminhos:
-                        if caminho not in resultado.get('erros', []):
+                        if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
                             para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
                             for n in para_remover:
                                 del rascunhos_por_indice[n]
@@ -1397,7 +1404,7 @@ def main() -> None:
                             ui.console.print(f"[error]{erro}[/error]")
                     # Limpa os rejeitados com sucesso; os que falharam mantêm-se.
                     for caminho in caminhos:
-                        if caminho not in resultado.get('erros', []):
+                        if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
                             para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
                             for n in para_remover:
                                 del rascunhos_por_indice[n]
@@ -1529,8 +1536,8 @@ def main() -> None:
                     "  /git diff <ref1> <ref2> [--arquivo path] [--semantico]\n"
                     "  /git branch <nome> [--base ref]  # Cria branch\n"
                     "  /git checkout <ref>           # Troca branch/commit\n"
-                    "  /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF|SQUASH|REBASE]\n"
-                    "  /git rebase <onto>            # Rebase (simulado)\n"
+                    "  /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]\n"
+                    "  /git rebase <onto>            # Reaplica commits sobre a branch indicada\n"
                     "  /git travel <ref> [--acao checkout|restore|show] [--arquivo path]\n"
                     "  /git blame <arquivo> [--ref ref]  # Anotação por linha\n"
                     "  /git bisect <inicio> <fim> <cmd>  # Busca regressão\n"

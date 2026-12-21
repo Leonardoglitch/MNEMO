@@ -84,6 +84,17 @@ def test_resolucao_de_refs(store: GitLikeStore) -> None:
     assert store.resolve_ref("inexistente") is None
 
 
+def test_resolucao_de_ancestrais(store: GitLikeStore) -> None:
+    inicial = store.head_state()["commit"]
+    primeiro = store.commit("primeiro", "t")
+    segundo = store.commit("segundo", "t")
+    assert store.resolve_ref("HEAD~1") == primeiro
+    assert store.resolve_ref("HEAD~2") == inicial
+    assert store.resolve_ref("HEAD^1") == primeiro
+    assert store.resolve_ref("HEAD^0") == segundo
+    assert store.resolve_ref("HEAD~3") is None
+
+
 # --- Fase 2: snapshots e checkout ---------------------------------------
 
 def test_snapshot_falha_com_erro_claro(raiz: Path, store: GitLikeStore) -> None:
@@ -216,6 +227,17 @@ def test_timetravel_history_blame_diff(store: GitLikeStore, raiz: Path) -> None:
     assert any(a["path"] == "notas/h.md" for a in diff["files"])
     # Bisect usa perfil registado e testa snapshots reais: c2 é o primeiro mau.
     assert tt.bisect(c1, c2, "sem_linha3") == c2
+
+
+def test_blame_transporta_indices_apos_insercao_e_edicao(store: GitLikeStore, raiz: Path) -> None:
+    tt = TimeTravel(store)
+    escrever(raiz, "blame.md", "A\nB\nC\n")
+    original = store.commit("origem", "t")
+    escrever(raiz, "blame.md", "X\nA\nB alterada\nC\n")
+    atualizado = store.commit("inseriu e editou", "t")
+
+    linhas = tt.blame("notas/blame.md", atualizado)
+    assert [linha["commit"] for linha in linhas] == [atualizado, original, atualizado, original]
 
 
 # --- Fase 8: SemanticDiff ------------------------------------------------

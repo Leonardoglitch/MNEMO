@@ -151,6 +151,17 @@ def test_auth_token(servicos: Servicos, monkeypatch: pytest.MonkeyPatch) -> None
         ).status_code == 401
 
 
+def test_sem_token_recusa_cliente_remoto_mas_aceita_local(servicos: Servicos, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MNEMO_API_TOKEN", raising=False)
+    monkeypatch.delenv("MNEMO_ALLOW_REMOTE", raising=False)
+    with TestClient(criar_app(servicos)) as local:
+        assert local.get("/memoria/tasks").status_code == 200
+        assert local.get("/health").status_code == 200
+    with TestClient(criar_app(servicos), client=("203.0.113.8", 12345)) as remoto:
+        assert remoto.get("/health").status_code == 200
+        assert remoto.get("/memoria/tasks").status_code == 403
+
+
 def test_timeout_fora_do_intervalo(servicos: Servicos) -> None:
     """timeout_seg fora de [1, 3600] deve dar 422."""
     with TestClient(criar_app(servicos)) as client:

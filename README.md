@@ -2,7 +2,7 @@
 
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
-![Tests](https://img.shields.io/badge/tests-276%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-292%20passing-brightgreen)
 ![Mypy](https://img.shields.io/badge/mypy--strict-core%20project-blue)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -77,7 +77,11 @@ curl -X POST 'http://127.0.0.1:8000/memoria/retain/vault?sync=false'
 curl http://127.0.0.1:8000/memoria/tasks
 ```
 
+Se configuraste `MNEMO_API_TOKEN`, acrescenta `-H 'Authorization: Bearer <token>'` a cada chamada protegida acima; `/health` não exige token. A resposta assíncrona de Retain inclui `task_id`; consulta `/memoria/tasks/<task_id>` para ver estado e resultado dessa execução.
+
 Retain e Recall funcionam sem chave NVIDIA em modo local; embeddings semânticos e operações com LLM requerem `NVIDIA_API_KEY`. Se definires `MNEMO_API_TOKEN`, envia `-H 'Authorization: Bearer <token>'` nas chamadas, exceto em `/health`.
+
+Sem `MNEMO_API_TOKEN`, a API recusa clientes remotos por predefinição. Define `MNEMO_API_TOKEN` antes de expor a API. `MNEMO_ALLOW_REMOTE=1` desativa a recusa para acesso remoto sem token e só deve ser usado numa rede confiável. Atrás de proxy, configura a autenticação no próprio proxy: a API identifica o endereço do cliente TCP direto.
 
 ## Inicializando um Vault
 
@@ -169,7 +173,7 @@ python chat.py
 
 ```bash
 python -m pytest tests/ -v
-# 276 testes: ver secção "Estrutura de Testes"
+# 292 testes: ver secção "Estrutura de Testes"
 # A suite é idempotente: pode ser executada duas vezes seguidas sem limpeza.
 ```
 
@@ -183,7 +187,14 @@ python -m mypy mnemo/temporal/git_like.py mnemo/temporal/branching.py \
   mnemo/temporal/time_travel.py mnemo/temporal/diff_semantico.py \
   mnemo/tarefas.py mnemo/indexador.py
 # O projeto completo ainda tem erros de tipagem pendentes (baseline ~351).
-# CI: pyflakes, pytest (2x) e mypy (não bloqueante).
+# CI: pyflakes, pytest (2x) e mypy bloqueia erros novos face à baseline.
+```
+
+A baseline está em `mypy-baseline.json`, com mypy fixado em `2.5.0`. O CI falha se surgir um diagnóstico novo e permite reduções. Só atualize a baseline quando a quantidade de erros diminuir:
+
+```bash
+python scripts/check_mypy_baseline.py
+python scripts/check_mypy_baseline.py --update-baseline
 ```
 
 ### Estrutura de Testes
@@ -210,7 +221,7 @@ tests/
 └── test_timeline.py             # Linha temporal
 ```
 
-**Total: 276 testes** (confirmado por execução real)
+**Total: 292 testes** (confirmado por execução real)
 
 ### Convenções de Código
 

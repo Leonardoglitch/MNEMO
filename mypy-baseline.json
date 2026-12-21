@@ -1,0 +1,908 @@
+{
+  "mypy_version": "mypy 2.5.0 (compiled: yes)",
+  "command": [
+    "python",
+    "-m",
+    "mypy",
+    "mnemo",
+    "api_memoria.py",
+    "chat.py",
+    "--ignore-missing-imports"
+  ],
+  "diagnostics": [
+    {
+      "file": "api_memoria.py",
+      "message": "Argument \"since\" to \"log\" of \"GitLikeStore\" has incompatible type \"str | None\"; expected \"datetime | None\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Argument \"until\" to \"log\" of \"GitLikeStore\" has incompatible type \"str | None\"; expected \"datetime | None\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Argument 1 to \"meta_get\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Argument 1 to \"meta_set\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Argument 2 to \"blame\" of \"TimeTravel\" has incompatible type \"str | None\"; expected \"str\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 4
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Incompatible types in assignment (expression has type \"FakeEmbeddings\", variable has type \"NvidiaEmbeddings | None\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Item \"None\" of \"GitLikeStore | None\" has no attribute \"_get_connection\" ",
+      "code": "union-attr",
+      "count": 17
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Item \"None\" of \"GitLikeStore | None\" has no attribute \"read_lock\" ",
+      "code": "union-attr",
+      "count": 1
+    },
+    {
+      "file": "api_memoria.py",
+      "message": "Returning Any from function declared to return \"dict[str, Any]\" ",
+      "code": "no-any-return",
+      "count": 1
+    },
+    {
+      "file": "chat.py",
+      "message": "Argument \"since\" to \"log\" of \"GitLikeStore\" has incompatible type \"str | None\"; expected \"datetime | None\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "chat.py",
+      "message": "Argument \"until\" to \"log\" of \"GitLikeStore\" has incompatible type \"str | None\"; expected \"datetime | None\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "chat.py",
+      "message": "Argument 1 to \"__delitem__\" of \"dict\" has incompatible type \"int\"; expected \"str\" ",
+      "code": "arg-type",
+      "count": 2
+    },
+    {
+      "file": "chat.py",
+      "message": "Argument 2 to \"blame\" of \"TimeTravel\" has incompatible type \"str | None\"; expected \"str\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "chat.py",
+      "message": "Incompatible types in assignment (expression has type \"str | None\", variable has type \"dict[str, Any]\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "chat.py",
+      "message": "Incompatible types in assignment (expression has type \"str\", variable has type \"int\") ",
+      "code": "assignment",
+      "count": 3
+    },
+    {
+      "file": "chat.py",
+      "message": "Invalid index type \"slice[None, int, None]\" for \"dict[str, Any]\"; expected type \"str\" ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/base.py",
+      "message": "Call to untyped function \"_get_logger\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/base.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/consistencia.py",
+      "message": "\"ConsistencyAgent\" has no attribute \"_entidades_fatos\" ",
+      "code": "attr-defined",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/consistencia.py",
+      "message": "\"ConsistencyAgent\" has no attribute \"_fatos\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/consistencia.py",
+      "message": "Function is missing a type annotation for one or more parameters ",
+      "code": "no-untyped-def",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/consistencia.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 3
+    },
+    {
+      "file": "mnemo/agentes/consistencia.py",
+      "message": "Need type annotation for \"entidades_fatos\" ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/curador.py",
+      "message": "Call to untyped function \"_get_recall\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/curador.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/__init__.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "\"object\" has no attribute \"append\" ",
+      "code": "attr-defined",
+      "count": 4
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "\"object\" has no attribute \"values\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Argument 1 to \"len\" has incompatible type \"object\"; expected \"Sized\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Incompatible types in assignment (expression has type \"str\", variable has type \"dict[str, Collection[Collection[str]]]\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 13
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Missing type arguments for generic type \"List\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/architect.py",
+      "message": "Unsupported target for indexed assignment (\"object\") ",
+      "code": "index",
+      "count": 7
+    },
+    {
+      "file": "mnemo/agentes/especializados/base.py",
+      "message": "Call to untyped function (unknown) in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/base.py",
+      "message": "Cannot instantiate abstract class \"SpecializedAgent\" with abstract attributes \"agent_id\", \"capabilities\" and \"execute_specialized\" ",
+      "code": "abstract",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "\"CodeFinding\" has no attribute \"contexto_memoria\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "\"object\" has no attribute \"get\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Argument 2 to \"diff\" of \"GitLikeStore\" has incompatible type \"Any | None\"; expected \"str\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Unsupported operand types for + (\"object\" and \"int\") ",
+      "code": "operator",
+      "count": 4
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Unsupported target for indexed assignment (\"object\") ",
+      "code": "index",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/code_reviewer.py",
+      "message": "Value of type \"object\" is not indexable ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "\"expr\" has no attribute \"arg\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "\"expr\" has no attribute \"id\" ",
+      "code": "attr-defined",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Incompatible types in assignment (expression has type \"str\", variable has type \"dict[str, Any]\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 10
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"by_path\" (hint: \"by_path: dict[<type>, <type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"by_severity\" ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"categorized\" ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"endpoints\" (hint: \"endpoints: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"examples\" (hint: \"examples: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/doc_writer.py",
+      "message": "Need type annotation for \"paths\" (hint: \"paths: dict[<type>, <type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Missing return statement ",
+      "code": "return",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 9
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Need type annotation for \"loop_stack\" (hint: \"loop_stack: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Unsupported operand types for + (\"object\" and \"int\") ",
+      "code": "operator",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Unsupported target for indexed assignment (\"object\") ",
+      "code": "index",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/perf_profiler.py",
+      "message": "Value of type \"object\" is not indexable ",
+      "code": "index",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Argument \"arquivo\" to \"RefactorAction\" has incompatible type \"Any | None\"; expected \"str\" ",
+      "code": "arg-type",
+      "count": 3
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Argument \"linha_fim\" to \"RefactorAction\" has incompatible type \"Any | None\"; expected \"int\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Argument \"linha_inicio\" to \"RefactorAction\" has incompatible type \"Any | None\"; expected \"int\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Argument 1 to \"Path\" has incompatible type \"Any | None\"; expected \"str | PathLike[str]\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 16
+    },
+    {
+      "file": "mnemo/agentes/especializados/refactor.py",
+      "message": "Unsupported operand types for - (\"None\" and \"int\") ",
+      "code": "operator",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "\"Reflect\" has no attribute \"consolidar_entidades\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Need type annotation for \"contradicoes\" (hint: \"contradicoes: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Need type annotation for \"findings\" (hint: \"findings: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Need type annotation for \"sources\" (hint: \"sources: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Need type annotation for \"temas\" (hint: \"temas: dict[<type>, <type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/research_assistant.py",
+      "message": "Value of type \"int\" is not indexable ",
+      "code": "index",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "\"SecurityAnalystAgent\" has no attribute \"_parse_route_decorator\" ",
+      "code": "attr-defined",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "\"object\" has no attribute \"get\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 10
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Need type annotation for \"deps\" (hint: \"deps: dict[<type>, <type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Need type annotation for \"findings\" (hint: \"findings: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Need type annotation for \"freq\" (hint: \"freq: dict[<type>, <type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Unsupported operand types for + (\"object\" and \"int\") ",
+      "code": "operator",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Unsupported target for indexed assignment (\"object\") ",
+      "code": "index",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/security_analyst.py",
+      "message": "Value of type \"object\" is not indexable ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Argument 1 to \"_eh_funcao_pura\" of \"TestGeneratorAgent\" has incompatible type \"FunctionDef | AsyncFunctionDef\"; expected \"FunctionDef\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Argument 2 to \"_criar_property_test\" of \"TestGeneratorAgent\" has incompatible type \"FunctionDef | AsyncFunctionDef\"; expected \"FunctionDef\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Function is missing a type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 10
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Name \"act\" is used before definition ",
+      "code": "used-before-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Name \"arrange\" is used before definition ",
+      "code": "used-before-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Name \"asserts\" is used before definition ",
+      "code": "used-before-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Need type annotation for \"by_file\" ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Need type annotation for \"by_type\" ",
+      "code": "var-annotated",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Need type annotation for \"tests\" (hint: \"tests: list[<type>] = ...\") ",
+      "code": "var-annotated",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Unsupported operand types for + (\"object\" and \"int\") ",
+      "code": "operator",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Unsupported target for indexed assignment (\"object\") ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/especializados/test_generator.py",
+      "message": "Value of type \"object\" is not indexable ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/insight.py",
+      "message": "Argument \"key\" to \"sort\" of \"list\" has incompatible type \"Callable[[dict[str, object]], object]\"; expected \"Callable[[dict[str, object]], SupportsDunderLT[Any] | SupportsDunderGT[Any]]\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/insight.py",
+      "message": "Function is missing a type annotation for one or more parameters ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/insight.py",
+      "message": "Incompatible return value type (got \"object\", expected \"SupportsDunderLT[Any] | SupportsDunderGT[Any]\") ",
+      "code": "return-value",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/insight.py",
+      "message": "Invalid index type \"tuple[str, ...]\" for \"dict[tuple[str, str], int]\"; expected type \"tuple[str, str]\" ",
+      "code": "index",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/insight.py",
+      "message": "Missing type arguments for generic type \"Counter\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "\"AsyncScheduler\" has no attribute \"_calcular_proxima_execucucao\"; maybe \"_calcular_proxima_execucao\"? ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Call to untyped function \"AsyncScheduler\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Call to untyped function \"_run_loop\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Call to untyped function \"start\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Call to untyped function \"stop\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 6
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Function is missing a type annotation for one or more parameters ",
+      "code": "no-untyped-def",
+      "count": 2
+    },
+    {
+      "file": "mnemo/agentes/orchestrator.py",
+      "message": "Missing type arguments for generic type \"Task\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/agentes/summarizador.py",
+      "message": "Function is missing a return type annotation ",
+      "code": "no-untyped-def",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/conflicts.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/conflicts.py",
+      "message": "No overload variant of \"SequenceMatcher\" matches argument types \"None\", \"str\", \"str\", \"str\" ",
+      "code": "call-overload",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/crdt.py",
+      "message": "Returning Any from function declared to return \"bytes\" ",
+      "code": "no-any-return",
+      "count": 8
+    },
+    {
+      "file": "mnemo/colaborativo/crdt.py",
+      "message": "Returning Any from function declared to return \"str\" ",
+      "code": "no-any-return",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/sync.py",
+      "message": "\"SyncEngine\" has no attribute \"_get_or_create_client_sync\" ",
+      "code": "attr-defined",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/sync.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 5
+    },
+    {
+      "file": "mnemo/colaborativo/sync.py",
+      "message": "Name \"_get_versao_atual\" already defined on line 183 ",
+      "code": "no-redef",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/sync.py",
+      "message": "Unexpected keyword argument \"resultados\" for \"SyncResponse\" ",
+      "code": "call-arg",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/workspace.py",
+      "message": "Argument 3 to \"adicionar_membro\" of \"WorkspaceManager\" has incompatible type \"str\"; expected \"Papel\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/colaborativo/workspace.py",
+      "message": "Returning Any from function declared to return \"bool\" ",
+      "code": "no-any-return",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "\"None\" has no attribute \"eval\" ",
+      "code": "attr-defined",
+      "count": 3
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "\"None\" has no attribute \"get_image_features\" ",
+      "code": "attr-defined",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "\"None\" not callable ",
+      "code": "misc",
+      "count": 8
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Argument 2 to \"frombytes\" has incompatible type \"list[Any]\"; expected \"tuple[int, int]\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"Document\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"Pixmap\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"close\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 3
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"get_images\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"get_text\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Call to untyped function \"tobytes\" in typed context ",
+      "code": "no-untyped-call",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Incompatible types in assignment (expression has type \"CLIPProcessor\", variable has type \"None\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Incompatible types in assignment (expression has type \"LayoutLMv3Processor\", variable has type \"None\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Incompatible types in assignment (expression has type \"None\", variable has type \"Sequential\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Incompatible types in assignment (expression has type \"TokenizersBackend | SentencePieceBackend\", variable has type \"None\") ",
+      "code": "assignment",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Invalid \"type: ignore\" comment ",
+      "code": "syntax",
+      "count": 3
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Missing type arguments for generic type \"Dict\" ",
+      "code": "type-arg",
+      "count": 2
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Returning Any from function declared to return \"ndarray[tuple[Any, ...], dtype[Any]]\" ",
+      "code": "no-any-return",
+      "count": 6
+    },
+    {
+      "file": "mnemo/memoria/multimodal.py",
+      "message": "Unused \"type: ignore\" comment ",
+      "code": "unused-ignore",
+      "count": 32
+    },
+    {
+      "file": "mnemo/memoria/retain.py",
+      "message": "Argument 1 to \"inicializar_meta\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/retain.py",
+      "message": "Argument 1 to \"meta_get\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/retain.py",
+      "message": "Argument 1 to \"migrar\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/retain.py",
+      "message": "Argument 1 to \"obter_versao_vetores\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    },
+    {
+      "file": "mnemo/memoria/retain.py",
+      "message": "Argument 1 to \"verificar_modelo_emb\" has incompatible type \"_ThreadSafeConnection\"; expected \"Connection\" ",
+      "code": "arg-type",
+      "count": 1
+    }
+  ]
+}

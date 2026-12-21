@@ -25,6 +25,5 @@ jobs:
         run: python -m pytest -q
       - name: Testes (2ª execução — idempotência)
         run: python -m pytest -q
-      - name: Tipagem (baseline, não bloqueante)
-        continue-on-error: true
-        run: python -m mypy mnemo api_memoria.py chat.py --ignore-missing-imports
+      - name: Tipagem (sem erros novos)
+        run: python scripts/check_mypy_baseline.py
