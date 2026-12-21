@@ -63,6 +63,22 @@ cp .env.example .env
 A configuração persistente fica em `~/.mnemo/config.json` (criado automaticamente).
 Pode definir vault/modelo/tema padrão via CLI e gravar com `--save-config`.
 
+## Início rápido da API
+
+Por omissão, a API usa `vault-teste` e escuta apenas em `127.0.0.1`. Para escolher outro vault, define `MNEMO_VAULT` antes de arrancar:
+
+```bash
+export MNEMO_VAULT="$HOME/meu-vault"
+uvicorn api_memoria:app --host 127.0.0.1 --port 8000
+curl http://127.0.0.1:8000/health
+curl -X POST 'http://127.0.0.1:8000/memoria/retain/vault?sync=true'
+curl --get --data-urlencode 'consulta=plano do projeto' http://127.0.0.1:8000/memoria/recall
+curl -X POST 'http://127.0.0.1:8000/memoria/retain/vault?sync=false'
+curl http://127.0.0.1:8000/memoria/tasks
+```
+
+Retain e Recall funcionam sem chave NVIDIA em modo local; embeddings semânticos e operações com LLM requerem `NVIDIA_API_KEY`. Se definires `MNEMO_API_TOKEN`, envia `-H 'Authorization: Bearer <token>'` nas chamadas, exceto em `/health`.
+
 ## Inicializando um Vault
 
 ### Opção 1: Vault de Demonstração (rápido)
