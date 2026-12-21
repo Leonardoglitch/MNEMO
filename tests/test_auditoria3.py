@@ -146,3 +146,71 @@ def test_auth_token(servicos: Servicos, monkeypatch: pytest.MonkeyPatch) -> None
         assert client.get(
             "/memoria/tasks", headers={"Authorization": "Bearer segredo-teste"}
         ).status_code == 200
+        assert client.get(
+            "/memoria/tasks", headers={"Authorization": "Bearer errado"}
+        ).status_code == 401
+
+
+def test_timeout_fora_do_intervalo(servicos: Servicos) -> None:
+    """timeout_seg fora de [1, 3600] deve dar 422."""
+    with TestClient(criar_app(servicos)) as client:
+        for valor in (0, -1, 3601):
+            r = client.post(
+                "/memoria/agentes/especializados/code_reviewer/executar",
+                json={"task_id": f"t{valor}", "agent_id": "code_reviewer",
+                      "input": {}, "timeout_seg": valor},
+            )
+            assert r.status_code == 422
+
+
+def test_execucao_sincrona_fica_no_historico(servicos: Servicos) -> None:
+    """Modo sync=true deve registar a execução no histórico."""
+    with TestClient(criar_app(servicos)) as client:
+        r = client.post(
+            "/memoria/agentes/especializados/code_reviewer/executar?sync=true",
+            json={"task_id": "sync-hist", "agent_id": "code_reviewer",
+                  "input": {"query": "x"}},
+        )
+        assert r.status_code == 200
+        h = client.get("/memoria/agentes/especializados/code_reviewer/execucoes/sync-hist")
+        assert h.status_code == 200
+        assert h.json()["status"] in ("completed", "failed")
+
+
+def test_task_id_duplicado_da_409(servicos: Servicos) -> None:
+    """task_id repetido deve ser erro controlado, não exceção SQL."""
+    with TestClient(criar_app(servicos)) as client:
+        payload = {"task_id": "dup", "agent_id": "code_reviewer", "input": {}}
+        assert client.post(
+            "/memoria/agentes/especializados/code_reviewer/executar?sync=true", json=payload
+        ).status_code == 200
+        assert client.post(
+            "/memoria/agentes/especializados/code_reviewer/executar?sync=true", json=payload
+        ).status_code == 409
+
+
+def test_task_manager_retencao() -> None:
+    """Tarefas ativas sobrevivem; terminadas antigas são removidas."""
+    from mnemo.tarefas import TaskManager
+    import tempfile
+    tm = TaskManager(db_path=str(Path(tempfile.mkdtemp()) / "t.db"), max_historico=2)
+    ids = []
+    for i in range(5):
+        rec = tm.create(tipo="t")
+        tm.start(rec.task_id)
+        tm.complete(rec.task_id, {"i": i})
+        ids.append(rec.task_id)
+    ativa = tm.create(tipo="t")
+    tm.start(ativa.task_id)
+    restantes = {t["task_id"] for t in tm.list()}
+    assert ativa.task_id in restantes
+    assert sum(1 for t in tm.list() if t["status"] == "completed") <= 2
+    tm.shutdown()
+
+
+def test_listar_tasks_com_limite(servicos: Servicos) -> None:
+    """GET /memoria/tasks aceita limite."""
+    with TestClient(criar_app(servicos)) as client:
+        r = client.get("/memoria/tasks", params={"limite": 1})
+        assert r.status_code == 200
+        assert len(r.json()["tasks"]) <= 1

@@ -47,6 +47,8 @@ class CoverageGap:
 class TestGeneratorAgent(SpecializedAgent):
     """Agente especializado em geração de testes."""
 
+    __test__ = False
+
     @property
     def agent_id(self) -> str:
         return "test_generator"
