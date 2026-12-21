@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -144,7 +145,7 @@ class RefactorAgent(SpecializedAgent):
             elif action == "execute":
                 result = await self._execute_refactor(input_data)
             elif action == "verify":
-                result = await self._verify_tests(input_data)
+                result = await self._verify_tests(input_data, seco=task.dry_run)
             elif action == "modularize":
                 result = await self._suggest_modularization(input_data)
             else:
@@ -648,31 +649,39 @@ class RefactorAgent(SpecializedAgent):
         backup.rename(filepath)
         return True
 
-    async def _verify_tests(self, input_data: Dict) -> Dict[str, Any]:
-        """Verifica se testes passam após refatoração."""
-        test_path = input_data.get("test_path", "tests")
-        test_command = input_data.get("command", "pytest -xvs")
+    async def _verify_tests(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
+        """Verifica se testes passam após refatoração.
+
+        Segurança: apenas perfis registados são aceites. Nenhum campo do
+        pedido chega a subprocess como programa ou argumento livre.
+        """
+        from mnemo.agentes.test_profiles import executar_perfil
+
+        perfil = input_data.get("perfil_teste", "pytest")
+        test_path = input_data.get("test_path")  # apenas como cwd validado
 
         try:
-            result = subprocess.run(
-                test_command.split(),
-                cwd=test_path,
-                capture_output=True, text=True, timeout=120
+            resultado = executar_perfil(
+                perfil,
+                cwd=Path(test_path) if test_path else None,
+                timeout=120,
+                seco=seco,
             )
-            
-            passed = result.returncode == 0
-            
+            passed = resultado["returncode"] == 0
             return {
                 "output": {
                     "passed": passed,
-                    "stdout": result.stdout[-2000:] if result.stdout else "",
-                    "stderr": result.stderr[-2000:] if result.stderr else "",
+                    "stdout": resultado["stdout"],
+                    "stderr": resultado["stderr"],
+                    "seco": resultado["seco"],
                 },
                 "metricas": {
                     "tests_passed": passed,
-                    "exit_code": result.returncode,
+                    "exit_code": resultado["returncode"],
                 },
             }
+        except ValueError as exc:
+            return {"output": {"erro": str(exc)}, "metricas": {}}
         except subprocess.TimeoutExpired:
             return {"output": {"erro": "Timeout nos testes"}, "metricas": {}}
         except Exception as e:

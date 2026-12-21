@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import subprocess
@@ -176,11 +177,11 @@ class PerfProfilerAgent(SpecializedAgent):
             if action == "analyze":
                 result = await self._analyze_code_performance(input_data)
             elif action == "profile":
-                result = await self._run_profiler(input_data)
+                result = await self._run_profiler(input_data, seco=task.dry_run)
             elif action == "compare":
                 result = await self._compare_benchmarks(input_data)
             elif action == "memory":
-                result = await self._analyze_memory(input_data)
+                result = await self._analyze_memory(input_data, seco=task.dry_run)
             else:
                 raise ValueError(f"Ação desconhecida: {action}")
 
@@ -422,24 +423,40 @@ class PerfProfilerAgent(SpecializedAgent):
         }
         return acoes.get(tipo, "Analisar e otimizar")
 
-    async def _run_profiler(self, input_data: Dict) -> Dict[str, Any]:
-        """Executa profiler (py-spy, cProfile)."""
-        target = input_data.get("target")  # script path ou PID
-        duration = input_data.get("duration", 30)  # segundos
-        profiler = input_data.get("profiler", "py-spy")  # py-spy, cProfile, yappi
+    async def _run_profiler(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
+        """Executa profiler (py-spy) com ferramenta e alvo validados.
 
-        if not target:
+        Segurança: nenhum campo livre do pedido é usado como programa. O alvo
+        é apenas um número de PID ou um caminho .py dentro do vault.
+        """
+        from mnemo.agentes.test_profiles import PROFILERS
+
+        alvo = input_data.get("target")
+        duration = input_data.get("duration", 30)
+        profiler = input_data.get("profiler", "py-spy")
+
+        if not alvo:
             return {"output": {"erro": "Target não especificado"}, "metricas": {}}
+        if profiler not in PROFILERS or seco:
+            return {
+                "output": {
+                    "erro": f"Perfil de profiling inválido ou seco: '{profiler}'",
+                    "seco": seco,
+                },
+                "metricas": {},
+            }
+        target = str(alvo)
+        if not (target.isdigit() or (target.endswith(".py") and ".." not in target and not Path(target).is_absolute())):
+            return {"output": {"erro": "Alvo de profiling inválido"}, "metricas": {}}
 
         try:
             if profiler == "py-spy":
-                # py-spy record -o profile.svg --pid PID --duration 30
-                cmd = ["py-spy", "record", "-o", "/tmp/profile.svg", "--duration", str(duration)]
+                cmd = [PROFILERS[profiler], "record", "-o", "/tmp/profile.svg", "--duration", str(duration)]
                 if target.isdigit():
                     cmd.extend(["--pid", target])
                 else:
                     cmd.extend(["--", "python", target])
-                
+
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=duration + 10)
                 
                 if result.returncode == 0:
@@ -494,23 +511,35 @@ class PerfProfilerAgent(SpecializedAgent):
             },
         }
 
-    async def _analyze_memory(self, input_data: Dict) -> Dict[str, Any]:
-        """Analisa perfil de memória (memray, objgraph)."""
-        target = input_data.get("target")
-        tool = input_data.get("tool", "memray")
+    async def _analyze_memory(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
+        """Analisa perfil de memória com ferramenta e alvo validados."""
+        from mnemo.agentes.test_profiles import PROFILERS
 
-        if not target:
+        alvo = input_data.get("target")
+        herramienta = input_data.get("tool", "memray")
+
+        if not alvo:
             return {"output": {"erro": "Target não especificado"}, "metricas": {}}
+        if herramienta not in PROFILERS or seco:
+            return {
+                "output": {
+                    "erro": f"Ferramenta inválida ou seco: '{herramienta}'",
+                    "seco": seco,
+                },
+                "metricas": {},
+            }
+        target = str(alvo)
+        if not (target.isdigit() or (target.endswith(".py") and ".." not in target and not Path(target).is_absolute())):
+            return {"output": {"erro": "Alvo de profiling inválido"}, "metricas": {}}
 
         try:
-            if tool == "memray":
-                # memray run -o /tmp/memray.bin python script.py
-                cmd = ["memray", "run", "-o", "/tmp/memray.bin"]
+            if herramienta == "memray":
+                cmd = [PROFILERS[herramienta], "run", "-o", "/tmp/memray.bin"]
                 if target.endswith(".py"):
                     cmd.extend(["python", target])
                 else:
                     cmd.extend(["--pid", target])
-                
+
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
                 
                 if result.returncode == 0:

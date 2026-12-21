@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -30,13 +29,14 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional
 from uuid import uuid4
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Security
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from mnemo.armazenamento import Armazenamento
 from mnemo.indexador import Indexador
 from mnemo.memoria import NvidiaEmbeddings, Recall, Reflect, Retain
-from mnemo.memoria.esquema import incrementar_versao_vetores
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
 from mnemo.temporal import GitLikeStore
@@ -44,8 +44,6 @@ from mnemo.tarefas import TaskManager
 from mnemo.agentes.especializados import (
     create_specialized_agent,
     AgentTask,
-    AgentTaskResult,
-    AGENTES_ESPECIALIZADOS,
     listar_agentes_especializados as _listar_agentes_especializados,
     get_agente_info,
 )
@@ -269,14 +267,36 @@ def _carregar_env(caminho: str = ".env") -> None:
 
 
 def servicos_do_ambiente() -> Servicos:
-    """Configuração de produção: .env, MNEMO_VAULT, API da NVIDIA."""
+    """Configuração de produção: .env, MNEMO_VAULT, API da NVIDIA.
+
+    Sem NVIDIA_API_KEY (ou sem rede), a API arranca em modo local com
+    embeddings falsos: pesquisa por texto, /health e rotas git funcionam.
+    As rotas de embeddings devolvem 503 com mensagem clara.
+    """
     _carregar_env()
     vault = os.environ.get("MNEMO_VAULT", "vault-teste")
     try:
         cliente_llm: Optional[ClienteNVIDIA] = ClienteNVIDIA()
     except ErroModeloNVIDIA:
         cliente_llm = None
-    return construir_servicos(vault, cliente_llm=cliente_llm)
+
+    tem_chave = bool(os.environ.get("NVIDIA_API_KEY"))
+    if tem_chave:
+        try:
+            provider = NvidiaEmbeddings()
+            _ = provider.dim  # força descoberta da dimensão
+        except ErroModeloNVIDIA as exc:
+            import logging
+            logging.warning("Embeddings NVIDIA indisponíveis (%s); Using modo local", exc)
+            provider = None
+    else:
+        provider = None
+
+    if provider is None:
+        from mnemo.memoria import FakeEmbeddings
+        provider = FakeEmbeddings(dim=64)
+
+    return construir_servicos(vault, provider=provider, cliente_llm=cliente_llm)
 
 
 def obter_servicos(request: Request) -> Servicos:
@@ -326,6 +346,29 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     )
     app.state.servicos = servicos
 
+    # Autenticação opcional: se MNEMO_API_TOKEN estiver definido, todas as rotas
+    # exceto /health exigem o token. Sem token, mantém-se o uso local (loopback).
+    api_token = os.environ.get("MNEMO_API_TOKEN")
+    bearer = HTTPBearer(auto_error=False)
+
+    def verificar_token(
+        credenciais: Optional[HTTPAuthorizationCredentials] = Security(bearer),
+    ) -> None:
+        if api_token is None:
+            return  # modo local sem autenticação
+        if credenciais is None or credenciais.credentials != api_token:
+            raise HTTPException(401, "Token de API inválido ou ausente")
+
+    app.state.verificar_token = verificar_token
+
+    @app.middleware("http")
+    async def autenticacao(request: Request, call_next: Any) -> Any:
+        if api_token is not None and request.url.path != "/health":
+            hdr = request.headers.get("authorization", "")
+            if not hdr.startswith("Bearer ") or hdr[7:] != api_token:
+                return JSONResponse(status_code=401, content={"detail": "Token de API inválido ou ausente"})
+        return await call_next(request)
+
     # Endpoints síncronos (def): o FastAPI corre-os numa threadpool, por isso chamadas
     # bloqueantes (embeddings, LLM) não param o servidor. O lock serializa o acesso ao SQLite.
 
@@ -347,6 +390,13 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     adaptativo: bool = Query(False, description="Usa pesos adaptativos baseados em feedback historico"),
     ) -> Dict[str, Any]:
         """Busca hibrida avancada (BM25 + embeddings) com fusao RRF, filtros e ranking personalizado."""
+        # Datas inválidas devem devolver 422, não ser ignoradas.
+        from mnemo.memoria.recall import RecallParams
+        try:
+            RecallParams.from_query_params(k=k, since=since, until=until)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
         # Leitura - sem lock (SQLite WAL mode permite leituras concorrentes)
         resultados = s.recall.recall(
             consulta=consulta,
@@ -625,8 +675,13 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             }
 
     @app.post("/memoria/limpar")
-    def limpar_memoria(s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
+    def limpar_memoria(
+        s: Servicos = Depends(obter_servicos),
+        confirm: bool = Query(False, description="Confirmação explícita necessária"),
+    ) -> Dict[str, Any]:
         """Limpa vetores, trechos, FTS por trechos e as notas memoria/ do índice."""
+        if not confirm:
+            raise HTTPException(422, "Operação destrutiva: envie ?confirm=true para confirmar")
         # Uma única transação atómica cobre todas as tabelas relacionadas.
         try:
             with s.indexador.transaction() as con:
@@ -669,6 +724,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.post("/memoria/git/commit")
     def git_commit(pedido: GitCommitRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Cria um novo commit com o estado atual do vault."""
+        if pedido.arquivos is not None:
+            raise HTTPException(
+                422, "Commits parciais (campo 'arquivos') ainda não implementados"
+            )
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         # Escrita - usa write_lock
@@ -732,6 +791,17 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.post("/memoria/git/branch")
     def git_branch(pedido: GitBranchRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
         """Cria uma nova branch."""
+        nome = pedido.nome
+        if (
+            not nome
+            or ".." in nome
+            or nome.startswith("/")
+            or nome.endswith("/")
+            or "/" in nome and nome.startswith("refs/")
+            or any(c.isspace() or ord(c) < 32 for c in nome)
+            or "\\" in nome
+        ):
+            raise HTTPException(422, f"Nome de branch inválido: {nome!r}")
         if s.git is None:
             raise HTTPException(503, "GitLikeStore não inicializado")
         # Escrita - usa write_lock
@@ -803,7 +873,6 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         # checkout e restore_file são escritas - usa write_lock
         # show é leitura - sem lock
         if pedido.acao == "show":
-            from mnemo.temporal import TimeTravel
             tt = TimeTravel(s.git)
             commit = tt._show_commit(pedido.ref)
             return {"commit": commit}
@@ -1087,10 +1156,17 @@ app = criar_app()
 if __name__ == "__main__":
     import uvicorn
 
-    # 127.0.0.1: a API dá acesso às notas e não tem autenticação, por isso não pode ficar
-    # exposta à rede local.
+    # 127.0.0.1 por omissão: a API dá acesso às notas e não tem autenticação por defeito.
+    host = os.environ.get("MNEMO_HOST", "127.0.0.1")
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        if not os.environ.get("MNEMO_API_TOKEN"):
+            import logging
+            logging.warning(
+                "MNEMO_HOST=%s expõe a API à rede sem MNEMO_API_TOKEN. "
+                "Configure MNEMO_API_TOKEN antes de expor o serviço.", host
+            )
     uvicorn.run(
         app,
-        host=os.environ.get("MNEMO_HOST", "127.0.0.1"),
+        host=host,
         port=int(os.environ.get("MNEMO_PORT", "8000")),
     )

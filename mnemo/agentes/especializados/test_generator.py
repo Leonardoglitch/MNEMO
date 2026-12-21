@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import subprocess
+from collections import defaultdict
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -132,11 +133,11 @@ def test_{nome}_integration({fixtures}):
             if action == "generate":
                 result = await self._generate_tests(input_data)
             elif action == "coverage":
-                result = await self._analyze_coverage(input_data)
+                result = await self._analyze_coverage(input_data, seco=task.dry_run)
             elif action == "property":
                 result = await self._generate_property_tests(input_data)
             elif action == "mutate":
-                result = await self._mutation_testing(input_data)
+                result = await self._mutation_testing(input_data, seco=task.dry_run)
             elif action == "integration":
                 result = await self._generate_integration_tests(input_data)
             else:
@@ -561,24 +562,26 @@ def test_{func_name}_edge_cases(input_val):
 
         return "\n".join(lines)
 
-    async def _analyze_coverage(self, input_data: Dict) -> Dict[str, Any]:
-        """Analisa gaps de cobertura."""
+    async def _analyze_coverage(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
+        """Analisa gaps de cobertura com cwd validado e perfil registado."""
+        from mnemo.agentes.test_profiles import executar_perfil
+
         coverage_file = input_data.get("coverage_file", "coverage.xml")
         codebase_path = input_data.get("codebase_path", ".")
 
         gaps = []
         metricas = {"gaps_encontrados": 0, "arquivos_sem_cobertura": 0}
 
-        # Parse coverage.xml ou executa pytest-cov
         try:
-            result = subprocess.run(
-                ["pytest", "--cov", "--cov-report=xml:coverage.xml", "-q"],
-                cwd=codebase_path,
-                capture_output=True, text=True, timeout=120
+            resultado = executar_perfil(
+                "pytest_cov",
+                cwd=Path(codebase_path),
+                timeout=120,
+                seco=seco,
             )
-            if result.returncode == 0:
-                gaps = self._parse_coverage_xml("coverage.xml")
-        except Exception:
+            if resultado["returncode"] == 0:
+                gaps = self._parse_coverage_xml(coverage_file)
+        except (ValueError, subprocess.TimeoutExpired):
             pass
 
         metricas["gaps_encontrados"] = len(gaps)
@@ -757,25 +760,30 @@ def test_{func_name}_deterministico({params}):
             markers=["property", "hypothesis"],
         )
 
-    async def _mutation_testing(self, input_data: Dict) -> Dict[str, Any]:
-        """Executa mutation testing."""
-        codebase_path = input_data.get("codebase_path", ".")
-        target_files = input_data.get("files", [])
+    async def _mutation_testing(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
+        """Executa mutation testing com alvo validado (nunca paths livres do pedido)."""
+        alvo = str(input_data.get("codebase_path", "."))
+        if seco or ".." in alvo or Path(alvo).is_absolute() or any(c in alvo for c in "\x00\n\r"):
+            return {
+                "output": {"mutmut_output": "", "mutmut_errors": "Alvo inválido ou seco", "seco": seco},
+                "metricas": {"mutation_testing_executado": False},
+            }
 
-        # Em produção usaria pytest-mutate ou mutmut
-        result = subprocess.run(
-            ["mutmut", "run", "--paths-to-mutate", codebase_path],
-            cwd=codebase_path,
-            capture_output=True, text=True, timeout=300
-        )
-
-        return {
-            "output": {
-                "mutmut_output": result.stdout,
-                "mutmut_errors": result.stderr,
-            },
-            "metricas": {"mutation_testing_executado": result.returncode == 0},
-        }
+        try:
+            result = subprocess.run(
+                ["mutmut", "run", "--paths-to-mutate", alvo],
+                cwd=alvo,
+                capture_output=True, text=True, timeout=300
+            )
+            return {
+                "output": {"mutmut_output": result.stdout, "mutmut_errors": result.stderr, "seco": False},
+                "metricas": {"mutation_testing_executado": result.returncode == 0},
+            }
+        except Exception as exc:
+            return {
+                "output": {"mutmut_output": "", "mutmut_errors": str(exc), "seco": False},
+                "metricas": {"mutation_testing_executado": False},
+            }
 
     async def _generate_integration_tests(self, input_data: Dict) -> Dict[str, Any]:
         """Gera testes de integração."""
