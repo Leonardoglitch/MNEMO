@@ -289,10 +289,9 @@ def test_recall_params_from_query():
     assert params.peso_recencia == 0.2
     assert params.peso_confianca == 0.3
     
-    # Testa data inválida (não deve quebrar)
-    params2 = RecallParams.from_query_params(since="invalido", until="tambem-invalido")
-    assert params2.since_ns is None
-    assert params2.until_ns is None
+    # Data inválida deve ser rejeitada explicitamente (a API devolve 422)
+    with pytest.raises(ValueError, match="inválida"):
+        RecallParams.from_query_params(since="invalido", until="tambem-invalido")
 
 
 def test_filtros_combinados(vault):

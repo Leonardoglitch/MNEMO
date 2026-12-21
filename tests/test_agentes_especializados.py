@@ -410,7 +410,10 @@ def add(a: int, b: int) -> int:
             task = AgentTask(
                 id="t1",
                 agent_id="test_generator",
-                input={"action": "generate", "files": [str(src)], "framework": "pytest"},
+                input={
+                    "action": "generate", "files": [str(src)], "framework": "pytest",
+                    "output_dir": str(Path(tmpdir) / "generated"),
+                },
             )
             result = await agent.execute_specialized(task)
 

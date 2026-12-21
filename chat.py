@@ -19,7 +19,6 @@ Arquitetura:
 """
 
 import argparse
-import ast
 import json
 import os
 import re
@@ -27,20 +26,18 @@ import signal
 import sys
 import time
 from pathlib import Path
-from typing import List, Dict, Any, Callable, Tuple, Optional
+from typing import List, Dict, Any, Callable, Optional
 
 from mnemo import FerramentasVault, TokenCounter, PermissaoNegada
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
     NvidiaEmbeddings, IndiceVetorial,
-    estimar_tokens,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
     create_specialized_agent,
     AgentTask,
-    AGENTES_ESPECIALIZADOS,
     listar_agentes_especializados,
     get_agente_info,
 )
@@ -828,7 +825,7 @@ def main() -> None:
                 
                 if sub == "init":
                     commit_id = git_store.init()
-                    ui.console.print(f"[success]Repositório inicializado[/success]")
+                    ui.console.print("[success]Repositório inicializado[/success]")
                     ui.console.print(f"  Commit inicial: {commit_id[:12]}")
                     continue
                 
@@ -845,7 +842,7 @@ def main() -> None:
                         if idx + 1 < len(msg_parts):
                             autor = msg_parts[idx + 1]
                     commit_id = git_store.commit(message, autor)
-                    ui.console.print(f"[success]Commit criado[/success]")
+                    ui.console.print("[success]Commit criado[/success]")
                     ui.console.print(f"  ID: {commit_id[:12]}")
                     ui.console.print(f"  Mensagem: {message}")
                     continue
@@ -951,7 +948,7 @@ def main() -> None:
                         if idx + 1 < len(msg_parts):
                             base = msg_parts[idx + 1]
                     git_store.branch(nome, base)
-                    ui.console.print(f"[success]Branch criada[/success]")
+                    ui.console.print("[success]Branch criada[/success]")
                     ui.console.print(f"  Nome: {nome}")
                     if base:
                         ui.console.print(f"  Base: {base}")
@@ -963,7 +960,7 @@ def main() -> None:
                         continue
                     ref = parts[2]
                     git_store.checkout(ref)
-                    ui.console.print(f"[success]Checkout realizado[/success]")
+                    ui.console.print("[success]Checkout realizado[/success]")
                     ui.console.print(f"  Ref: {ref}")
                     continue
                 
@@ -985,7 +982,7 @@ def main() -> None:
                         ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
                         continue
                     resultado = git_store.merge(branch, strategy_enum.value)
-                    ui.console.print(f"[success]Merge realizado[/success]")
+                    ui.console.print("[success]Merge realizado[/success]")
                     ui.console.print(f"  Branch: {branch}")
                     ui.console.print(f"  Estratégia: {strategy}")
                     ui.console.print(f"  Resultado: {resultado}")
@@ -998,7 +995,7 @@ def main() -> None:
                     onto = parts[2]
                     # TODO: implementar rebase real no BranchManager
                     resultado = git_store.merge(onto, "REBASE")
-                    ui.console.print(f"[success]Rebase realizado (simulado via merge)[/success]")
+                    ui.console.print("[success]Rebase realizado (simulado via merge)[/success]")
                     ui.console.print(f"  Sobre: {onto}")
                     ui.console.print(f"  Resultado: {resultado}")
                     continue
@@ -1032,7 +1029,7 @@ def main() -> None:
                             ui.console.print("[error]--arquivo obrigatório para restore[/error]")
                             continue
                         time_travel.restore_file(arquivo, ref)
-                        ui.console.print(f"[success]Arquivo restaurado[/success]")
+                        ui.console.print("[success]Arquivo restaurado[/success]")
                         ui.console.print(f"  Arquivo: {arquivo}")
                         ui.console.print(f"  De: {ref}")
                     elif acao == "show":
@@ -1103,7 +1100,7 @@ def main() -> None:
                     nome = parts[2]
                     force = "--force" in parts
                     branch_manager.delete_branch(nome, force)
-                    ui.console.print(f"[success]Branch deletada[/success]")
+                    ui.console.print("[success]Branch deletada[/success]")
                     ui.console.print(f"  Nome: {nome}")
                     continue
                 

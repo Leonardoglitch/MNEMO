@@ -199,7 +199,7 @@ class TestStatsELimpar:
 
     def test_limpar_apaga_e_o_retain_reconstroi(self, client: TestClient) -> None:
         client.post("/memoria/retain/vault")
-        assert client.post("/memoria/limpar").json()["sucesso"] is True
+        assert client.post("/memoria/limpar", params={"confirm": True}).json()["sucesso"] is True
         s = client.get("/memoria/stats").json()
         assert s["total_trechos"] == 0 and s["total_vetores"] == 0
         # Depois de limpar, um novo retain tem de voltar a construir tudo.
