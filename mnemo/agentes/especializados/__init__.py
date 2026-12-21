@@ -1,5 +1,7 @@
 """Agentes Especializados - F15: Code Reviewer, Research Assistant, Architect, Doc Writer, Security Analyst, Perf Profiler, Test Generator, Refactor."""
 
+from typing import Dict, List, Optional
+
 from mnemo.agentes.especializados.base import (
     SpecializedAgent,
     SpecializedAgentConfig,

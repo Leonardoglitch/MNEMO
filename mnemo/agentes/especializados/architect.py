@@ -366,7 +366,7 @@ class ArchitectAgent(SpecializedAgent):
             scores = []
             for crit in criteria:
                 # Score heurístico baseado no nome da opção
-                score = self._estimar_score(op, crit)
+                score = self._estimar_score(opt, crit)
                 scores.append(score * weights.get(crit, 1.0))
             matriz.append(scores)
 

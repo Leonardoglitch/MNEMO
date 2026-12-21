@@ -58,16 +58,16 @@ class RecallParams:
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 since_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'since' inválida: {since}") from exc
         if until:
             try:
                 dt = datetime.fromisoformat(until)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 until_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'until' inválida: {until}") from exc
         return RecallParams(
             k=k,
             budget_tokens=budget_tokens,
@@ -174,14 +174,26 @@ class Recall:
         if not ids_permitidos:
             return []
 
-        termos = self.indexador._limpar_consulta(consulta) if hasattr(self.indexador, '_limpar_consulta') else consulta
-        # Reutiliza a limpeza do indexador
         import re
-        termos = re.findall(r"\w+", consulta)
+
+        # Stopwords comuns em português (ignoradas na pesquisa lexical).
+        stopwords = {
+            "de", "a", "o", "que", "e", "do", "da", "em", "um", "para",
+            "com", "não", "uma", "os", "no", "se", "na", "por", "mais",
+            "as", "dos", "como", "mas", "ao", "ele", "das", "à", "seu",
+            "sua", "ou", "quando", "muito", "nos", "já", "eu", "também",
+            "só", "pelo", "pela", "até", "isso", "ela", "entre", "depois",
+            "sem", "mesmo", "aos", "seus", "quem", "nas", "me", "esse",
+            "eles", "você", "essa", "num", "numa", "pelos", "pelas", "qual",
+            "nós", "lhe", "deles", "delas", "qualquer", "ontem", "hoje", "amanhã",
+        }
+        termos = [t for t in re.findall(r"\w+", consulta.lower()) if t not in stopwords]
         if not termos:
             return []
 
-        expressao = " ".join(f'"{t}"*' for t in termos)
+        # OR implícito: devolver trechos que contenham QUALQUER termo,
+        # ordenados por relevância BM25 (não AND como antes).
+        expressao = " OR ".join(f'"{t}"*' for t in termos)
         placeholders = ",".join("?" for _ in ids_permitidos)
 
         sql = f"""
@@ -373,16 +385,16 @@ class Recall:
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 since_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'since' inválida: {since}") from exc
         if until:
             try:
                 dt = datetime.fromisoformat(until)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 until_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'until' inválida: {until}") from exc
         
         ids_permitidos = self._ids_permitidos(
             tags=tags,
@@ -463,16 +475,16 @@ class Recall:
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 since_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'since' inválida: {since}") from exc
         if until:
             try:
                 dt = datetime.fromisoformat(until)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 until_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'until' inválida: {until}") from exc
         
         # Obtém IDs permitidos com filtros
         ids_permitidos = self._ids_permitidos(
@@ -819,16 +831,16 @@ class Recall:
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 since_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'since' inválida: {since}") from exc
         if until:
             try:
                 dt = datetime.fromisoformat(until)
                 if dt.tzinfo is None:
                     dt = dt.replace(tzinfo=timezone.utc)
                 until_ns = int(dt.timestamp() * 1_000_000_000)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                raise ValueError(f"Data 'until' inválida: {until}") from exc
         
         ids_permitidos = self._ids_permitidos(
             tags=tags,

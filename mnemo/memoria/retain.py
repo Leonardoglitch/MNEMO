@@ -69,9 +69,11 @@ class Retain:
         migrar(indexador.con)
         inicializar_meta(indexador.con, modelo_emb, dim_emb)
 
-        # Índice vetorial (carregado preguiçosamente)
+        # Índice vetorial: carrega no arranque para que o modo híbrido funcione
+        # logo após reiniciar, sem exigir POST /retain/vault.
         self._indice_vetorial = IndiceVetorial(dim_emb)
         self._indice_carregado = False
+        self._carregar_indice_vetorial()
 
     def _carregar_indice_vetorial(self) -> None:
         """Carrega vetores do SQLite para o IndiceVetorial (uma vez)."""
@@ -128,7 +130,7 @@ class Retain:
             trechos.append(t)
         return trechos
 
-    def _gravar_trechos(self, nota_id: int, trechos: List[Trecho]) -> None:
+    def _gravar_trechos(self, nota_id: int, trechos: List[Trecho], titulo_nota: str = "") -> None:
         """Substitui trechos da nota (mesma transação: trechos + trechos_fts)."""
         # Remove antigos. A FTS tem de ser apagada ANTES de trechos: a subquery precisa dos ids.
         # (Com a ordem inversa ficavam linhas FTS órfãs e o novo trecho, ao reutilizar o rowid,
@@ -145,7 +147,7 @@ class Retain:
             # FTS5 usa rowid = trecho_id
             self.indexador.con.execute(
                 "INSERT INTO trechos_fts (rowid, texto, titulo_secao) VALUES (?, ?, ?)",
-                (trecho_id, t.texto, t.titulo_secao or ""),
+                (trecho_id, t.texto, f"{titulo_nota} {t.titulo_secao or ''}"),
             )
 
     def _embeddings_pendentes_para_trechos(self, trechos: List[Trecho]) -> List[Tuple[str, Trecho]]:
@@ -242,7 +244,7 @@ class Retain:
             t.hash = self._hash_trecho(titulo_nota, t)
 
         # Grava trechos + FTS (mesma transação)
-        self._gravar_trechos(nota_id, trechos)
+        self._gravar_trechos(nota_id, trechos, titulo_nota)
         relatorio.trechos_novos += len(trechos)
 
         # Embeddings incrementais

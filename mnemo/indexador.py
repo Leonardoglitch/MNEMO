@@ -369,7 +369,31 @@ class Indexador:
             self.con.execute("DELETE FROM notas WHERE id = ?", (linha[0],))
 
     def _notas_validas(self) -> Dict[str, Path]:
-        """Notas .md nas pastas permitidas: {caminho_relativo: caminho_absoluto}."""
+        """Notas .md nas pastas permitidas: {caminho_relativo: caminho_absoluto}.
+
+        Resultado cacheado por mtime do config.json; novo cache quando o
+        ficheiro de configuração muda.
+        """
+        config_path = self.perms.config_path
+        try:
+            config_mtime = config_path.stat().st_mtime_ns if config_path.exists() else 0
+        except OSError:
+            config_mtime = 0
+        # Inclui o estado do diretório de notas: deteta ficheiros criados/apagados.
+        try:
+            notas_dir = self.perms.notas
+            assinatura = tuple(sorted(
+                (str(p.relative_to(notas_dir)), p.stat().st_mtime_ns)
+                for p in notas_dir.rglob("*.md") if p.is_file()
+            ))
+        except OSError:
+            assinatura = ()
+        chave_cache = (config_mtime, assinatura)
+
+        cache = getattr(self, "_notas_validas_cache", None)
+        if cache is not None and cache[0] == chave_cache:
+            return dict(cache[1])
+
         validas: Dict[str, Path] = {}
         for raiz in self.perms.raizes_permitidas():
             if not raiz.is_dir():
@@ -384,6 +408,7 @@ class Indexador:
                     continue  # p. ex. link simbólico que aponta para fora
                 if alvo.is_file():
                     validas[self._rel(alvo)] = alvo
+        self._notas_validas_cache = (chave_cache, dict(validas))
         return validas
 
     def ids_permitidos(self, tags: Optional[List[str]] = None, tipos: Optional[List[str]] = None) -> List[int]:

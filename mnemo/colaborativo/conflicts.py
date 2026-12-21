@@ -87,8 +87,8 @@ class ConflictResolver:
         try:
             merged = self._merge_tres_vias(
                 base="",  # Simplificado: sem base comum
-                theirs=conteudo_servidor,
-                ours=conteudo_cliente,
+                theirs=servidor,
+                ours=cliente,
             )
             return {
                 "estrategia": "auto_merge",

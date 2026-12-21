@@ -479,7 +479,8 @@ class ProjectionHead:
         self.output_dim = output_dim
         
         if TORCH_AVAILABLE:
-            import torch  # type: ignore[import-not-found].nn as nn
+            import torch  # type: ignore[import-not-found]
+            import torch.nn as nn  # type: ignore[import-not-found]
             self.model = nn.Sequential(
                 nn.Linear(input_dim, hidden_dim),
                 nn.GELU(),
