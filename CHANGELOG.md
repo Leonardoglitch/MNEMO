@@ -7,6 +7,12 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não Lançado]
 
+### Correções (verificação de 2026-12-22)
+- Os agentes `test_generator` (ação `coverage`), `refactor` e `perf_profiler` já não aceitam como "raiz permitida" o `codebase_path` do pedido: a raiz é fixa (`MNEMO_AGENT_ROOT` ou o diretório de trabalho do servidor) e caminhos fora dela, incluindo via symlink, são recusados. Antes, um pedido forjado fazia o pytest carregar um `conftest.py` ou o `py-spy` executar um script em qualquer diretório
+- A raiz por omissão deixa de ser o diretório de trabalho do servidor (uma API arrancada a partir da pasta do utilizador permitia executar qualquer `conftest.py` dessa árvore): passa a ser a pasta do projeto MNEMO, ou exige `MNEMO_AGENT_ROOT` num pacote instalado. Raízes demasiado largas (raiz do disco, pasta do utilizador e ancestrais) são recusadas
+- `coverage_file` é lido apenas dentro da raiz, e `dry_run=true` deixa de ler ficheiros
+- `POST /memoria/git/blame` sem `ref` (ou com `null`) usa `HEAD` em vez de devolver 500
+
 ### Segurança e correções (terceira auditoria, 2026-12-19)
 - Eliminada execução arbitrária de comandos via agentes (`refactor`, `perf_profiler`, `test_generator`): apenas perfis registados, `shell=False`, `dry_run` respeitado
 - API com autenticação opcional via `MNEMO_API_TOKEN` (excepto `/health`); aviso quando exposta fora de loopback

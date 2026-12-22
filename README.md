@@ -83,6 +83,20 @@ Retain e Recall funcionam sem chave NVIDIA em modo local; embeddings semânticos
 
 Sem `MNEMO_API_TOKEN`, a API recusa clientes remotos por predefinição. Define `MNEMO_API_TOKEN` antes de expor a API. `MNEMO_ALLOW_REMOTE=1` desativa a recusa para acesso remoto sem token e só deve ser usado numa rede confiável. Atrás de proxy, configura a autenticação no próprio proxy: a API identifica o endereço do cliente TCP direto.
 
+### Raiz de execução dos agentes
+
+Os agentes que executam testes ou profilers (`refactor`, `test_generator`, `perf_profiler`) só correm dentro de uma **raiz fixa**, definida pelo servidor e nunca pelo pedido. A raiz é escolhida assim:
+
+1. `MNEMO_AGENT_ROOT`, se estiver definida;
+2. senão, a pasta do projeto MNEMO (onde está o `pyproject.toml`). **Não** depende da pasta a partir da qual a API foi arrancada;
+3. num pacote instalado sem a pasta do projeto, tens de definir `MNEMO_AGENT_ROOT` (sem ela os agentes recusam executar).
+
+```bash
+export MNEMO_AGENT_ROOT="$HOME/meu-projeto"   # Windows: setx MNEMO_AGENT_ROOT "C:\Users\tu\meu-projeto"
+```
+
+**Aponta a raiz para a pasta do projeto, não para uma área grande.** O pytest executa o `conftest.py` e os testes que encontra dentro da raiz, por isso tudo o que está lá pode ser executado por um pedido. Por segurança, o MNEMO recusa raízes demasiado largas: a raiz do disco (`/`, `C:\`), a pasta do utilizador (`C:\Users\tu`) e qualquer pasta que a contenha. `codebase_path`, `test_path` e `coverage_file` são relativos à raiz, e caminhos que a deixem (incluindo por symlink) são recusados com `erro: Caminho fora da raiz permitida dos agentes`.
+
 ## Inicializando um Vault
 
 ### Opção 1: Vault de Demonstração (rápido)
