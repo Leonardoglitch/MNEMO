@@ -642,16 +642,21 @@ class RefactorAgent(SpecializedAgent):
         Segurança: apenas perfis registados são aceites. Nenhum campo do
         pedido chega a subprocess como programa ou argumento livre.
         """
-        from mnemo.agentes.test_profiles import executar_perfil
+        from mnemo.agentes.test_profiles import (
+            executar_perfil,
+            raiz_agentes,
+            resolver_na_raiz,
+        )
 
         perfil = input_data.get("perfil_teste", "pytest")
         test_path = input_data.get("test_path")  # apenas como cwd validado
-        raiz_permitida = Path(input_data.get("codebase_path", ".")).resolve()
-
+        # Raiz fixa (configuração do servidor). O codebase_path do pedido já não
+        # define a raiz: senão qualquer diretório seria "permitido".
         try:
+            raiz_permitida = raiz_agentes()
             resultado = executar_perfil(
                 perfil,
-                cwd=Path(test_path) if test_path else None,
+                cwd=resolver_na_raiz(test_path, raiz_permitida),
                 timeout=120,
                 raiz_permitida=raiz_permitida,
                 seco=seco,

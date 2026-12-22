@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 PERFIS: Dict[str, List[str]] = {
     "pytest": [sys.executable, "-m", "pytest", "-q"],
@@ -24,6 +24,76 @@ PROFILERS: Dict[str, str] = {
     "py-spy": "py-spy",
     "memray": "memray",
 }
+
+
+def _raiz_projeto() -> Optional[Path]:
+    """Raiz do checkout do MNEMO (onde está o ``pyproject.toml``), se existir.
+
+    Num pacote instalado em ``site-packages`` não há checkout e devolve ``None``.
+    """
+    candidata = Path(__file__).resolve().parents[2]
+    if (candidata / "pyproject.toml").is_file() and (candidata / "mnemo" / "agentes").is_dir():
+        return candidata
+    return None
+
+
+def _raiz_demasiado_larga(raiz: Path) -> bool:
+    """Raiz do sistema de ficheiros, pasta do utilizador ou um ancestral dela."""
+    if raiz == Path(raiz.anchor):
+        return True
+    home = Path.home().resolve()
+    return raiz == home or raiz in home.parents
+
+
+def raiz_agentes() -> Path:
+    """Raiz fixa onde os agentes podem executar código.
+
+    Vem da configuração do servidor e **nunca** do pedido:
+
+    1. ``MNEMO_AGENT_ROOT``, se definida;
+    2. senão, a raiz do checkout do MNEMO (não o diretório de trabalho, que
+       depende de onde a API foi arrancada);
+    3. senão (pacote instalado sem checkout), falha: é preciso definir
+       ``MNEMO_AGENT_ROOT``.
+
+    Raízes demasiado largas (raiz do disco, pasta do utilizador ou ancestrais)
+    são recusadas. Levanta ``ValueError`` em qualquer destes casos.
+    """
+    valor = os.environ.get("MNEMO_AGENT_ROOT")
+    if valor:
+        raiz = Path(valor).expanduser().resolve()
+    else:
+        projeto = _raiz_projeto()
+        if projeto is None:
+            raise ValueError(
+                "Raiz dos agentes não definida: defina MNEMO_AGENT_ROOT "
+                "para a pasta do projeto"
+            )
+        raiz = projeto
+    if _raiz_demasiado_larga(raiz):
+        raise ValueError(
+            f"Raiz dos agentes demasiado larga ({raiz}): defina MNEMO_AGENT_ROOT "
+            "para a pasta do projeto, não para a pasta do utilizador nem para a raiz do disco"
+        )
+    return raiz
+
+
+def resolver_na_raiz(
+    caminho: Optional[Union[str, Path]], raiz: Optional[Path] = None
+) -> Path:
+    """Resolve ``caminho`` (relativo à raiz) e garante que fica dentro dela.
+
+    Segue symlinks (``resolve``), por isso uma ligação dentro da raiz que aponte
+    para fora é recusada. Levanta ``ValueError`` se o destino sair da raiz.
+    """
+    raiz_fixa = (raiz if raiz is not None else raiz_agentes()).resolve()
+    alvo = Path(caminho) if caminho else raiz_fixa
+    if not alvo.is_absolute():
+        alvo = raiz_fixa / alvo
+    alvo = alvo.resolve()
+    if alvo != raiz_fixa and raiz_fixa not in alvo.parents:
+        raise ValueError(f"Caminho fora da raiz permitida dos agentes: {caminho}")
+    return alvo
 
 
 def executar_perfil(

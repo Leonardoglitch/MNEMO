@@ -574,26 +574,40 @@ def test_{func_name}_edge_cases(input_val):
 
     async def _analyze_coverage(self, input_data: Dict, seco: bool = False) -> Dict[str, Any]:
         """Analisa gaps de cobertura com cwd validado e perfil registado."""
-        from mnemo.agentes.test_profiles import executar_perfil
+        from mnemo.agentes.test_profiles import (
+            executar_perfil,
+            raiz_agentes,
+            resolver_na_raiz,
+        )
 
         coverage_file = input_data.get("coverage_file", "coverage.xml")
         codebase_path = input_data.get("codebase_path", ".")
 
         gaps = []
+        erro: Optional[str] = None
         metricas = {"gaps_encontrados": 0, "arquivos_sem_cobertura": 0}
 
+        # A raiz permitida é fixa (configuração do servidor), nunca o caminho do
+        # pedido: caso contrário qualquer diretório seria "permitido".
         try:
+            raiz = raiz_agentes()
+            destino = resolver_na_raiz(codebase_path, raiz)
             resultado = executar_perfil(
                 "pytest_cov",
-                cwd=Path(codebase_path),
+                cwd=destino,
                 timeout=120,
-                raiz_permitida=Path(codebase_path),
+                raiz_permitida=raiz,
                 seco=seco,
             )
-            if resultado["returncode"] == 0:
-                gaps = self._parse_coverage_xml(coverage_file)
-        except (ValueError, subprocess.TimeoutExpired):
-            pass
+            if resultado["returncode"] == 0 and not resultado.get("seco"):
+                # O relatório é lido do diretório de trabalho, dentro da raiz.
+                gaps = self._parse_coverage_xml(
+                    str(resolver_na_raiz(destino / coverage_file, raiz))
+                )
+        except ValueError as exc:
+            erro = str(exc)
+        except subprocess.TimeoutExpired:
+            erro = "Timeout na análise de cobertura"
 
         metricas["gaps_encontrados"] = len(gaps)
 
@@ -601,6 +615,7 @@ def test_{func_name}_edge_cases(input_val):
             "output": {
                 "gaps": [g.__dict__ for g in gaps],
                 "sugestoes": self._sugerir_testes_para_gaps(gaps),
+                **({"erro": erro} if erro else {}),
             },
             "metricas": metricas,
         }

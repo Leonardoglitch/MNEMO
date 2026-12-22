@@ -458,7 +458,13 @@ class PerfProfilerAgent(SpecializedAgent):
         if profiler != "py-spy":
             return {"output": {"erro": f"Profiler não suportado nesta ação: {profiler}"}, "metricas": {}}
 
-        raiz = Path(input_data.get("codebase_path", ".")).resolve()
+        from mnemo.agentes.test_profiles import resolver_na_raiz
+
+        try:
+            # O codebase_path do pedido tem de ficar dentro da raiz fixa dos agentes.
+            raiz = resolver_na_raiz(input_data.get("codebase_path", "."))
+        except ValueError as exc:
+            return {"output": {"erro": str(exc)}, "metricas": {}}
         if not target.isdigit():
             alvo_path = (raiz / target).resolve()
             try:
@@ -553,7 +559,13 @@ class PerfProfilerAgent(SpecializedAgent):
         if not (target.isdigit() or (target.endswith(".py") and not Path(target).is_absolute())):
             return {"output": {"erro": "Alvo de profiling inválido"}, "metricas": {}}
 
-        raiz = Path(input_data.get("codebase_path", ".")).resolve()
+        from mnemo.agentes.test_profiles import resolver_na_raiz
+
+        try:
+            # O codebase_path do pedido tem de ficar dentro da raiz fixa dos agentes.
+            raiz = resolver_na_raiz(input_data.get("codebase_path", "."))
+        except ValueError as exc:
+            return {"output": {"erro": str(exc)}, "metricas": {}}
         if not target.isdigit():
             alvo_path = (raiz / target).resolve()
             try:
