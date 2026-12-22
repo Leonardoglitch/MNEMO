@@ -120,12 +120,15 @@ class TimeTravel:
     def blame(
         self,
         arquivo: str,
-        ref: str = "HEAD",
+        ref: Optional[str] = "HEAD",
     ) -> List[Dict[str, Any]]:
-        """Origem de cada linha, transportando índices por cada revisão."""
+        """Origem de cada linha, transportando índices por cada revisão.
+
+        ``ref=None`` (por exemplo vindo de um pedido sem o campo) equivale a HEAD.
+        """
         import difflib
 
-        commit = self._resolve_ref(ref)
+        commit = self._resolve_ref(ref or "HEAD")
         if commit is None:
             return []
         conteudo = self.store.read_file(commit, arquivo)

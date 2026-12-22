@@ -910,8 +910,10 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         from mnemo.temporal import TimeTravel
         # Leitura - sem lock (s.git usa conexões thread-local)
         tt = TimeTravel(s.git)
-        blame = tt.blame(pedido.arquivo, pedido.ref)
-        return {"arquivo": pedido.arquivo, "ref": pedido.ref, "blame": blame}
+        # `ref` é opcional no pedido: sem ele (ou com null) usa-se HEAD.
+        ref = pedido.ref or "HEAD"
+        blame = tt.blame(pedido.arquivo, ref)
+        return {"arquivo": pedido.arquivo, "ref": ref, "blame": blame}
 
     @app.post("/memoria/git/bisect")
     def git_bisect(pedido: GitBisectRequest, s: Servicos = Depends(obter_servicos)) -> Dict[str, Any]:
