@@ -240,12 +240,8 @@ class CuratorAgent(BaseAgent):
 
     def _separar_frontmatter(self, conteudo: str) -> Tuple[List[str], str]:
         """Separa frontmatter do corpo."""
-        linhas = conteudo.splitlines()
-        if linhas and linhas[0].strip() == "---":
-            for i in range(1, len(linhas)):
-                if linhas[i].strip() == "---":
-                    return linhas[1:i], "\n".join(linhas[i + 1:])
-        return [], conteudo
+        from mnemo.indexador import separar_frontmatter
+        return separar_frontmatter(conteudo)
 
     def _reconstruir_com_frontmatter(self, original: str, novo_corpo: str) -> str:
         """Reconstrói nota com frontmatter original e novo corpo."""

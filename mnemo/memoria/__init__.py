@@ -12,6 +12,8 @@ Componentes:
 - reflect: construção de contexto, verificação de citações
 """
 
+from typing import Any
+
 from mnemo.memoria.modelos import (
     Trecho,
     Resultado,
@@ -66,28 +68,25 @@ from mnemo.memoria.multimodal import (
     is_multimodal_available,
     get_supported_modalities,
 )
-from mnemo.colaborativo import (
-    Workspace,
-    WorkspaceConfig,
-    MembroWorkspace,
-    Papel,
-    WorkspaceSyncConfig,
-    ClienteSync,
-    ConflitoPendente,
-    SyncHistorico,
-    MudancaSync,
-    SyncRequest,
-    SyncResponse,
-    WorkspaceManager,
-    SyncEngine,
-    ConflictResolver,
-    CRDTManager,
-    get_workspace_manager,
-    get_sync_engine,
-    get_conflict_resolver,
-    get_crdt_manager,
-    reset_colaborativo,
-)
+# `colaborativo` é carregado sob demanda via __getattr__ (PEP 562) para não
+# puxar as suas dependências em cada import de mnemo.memoria.
+_COLABORATIVO_NOMES = frozenset({
+    "Workspace", "WorkspaceConfig", "MembroWorkspace", "Papel",
+    "WorkspaceSyncConfig", "ClienteSync", "ConflitoPendente",
+    "SyncHistorico", "MudancaSync", "SyncRequest", "SyncResponse",
+    "WorkspaceManager", "SyncEngine", "ConflictResolver", "CRDTManager",
+    "get_workspace_manager", "get_sync_engine", "get_conflict_resolver",
+    "get_crdt_manager", "reset_colaborativo",
+})
+
+
+def __getattr__(nome: str) -> Any:
+    if nome in _COLABORATIVO_NOMES:
+        import mnemo.colaborativo as colab
+        return getattr(colab, nome)
+    raise AttributeError(f"módulo 'mnemo.memoria' não tem atributo '{nome}'")
+
+
 # temporal imports are lazy to avoid circular imports
 # from mnemo.temporal import (
 #     GitLikeStore,

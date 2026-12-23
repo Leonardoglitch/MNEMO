@@ -14,41 +14,9 @@ from typing import Optional
 ESQUEMA_VERSAO = 4
 
 
-ESQUEMA_MEMORIA = """
--- Tabela meta: chave-valor para versão, modelo, dimensões, etc.
-CREATE TABLE IF NOT EXISTS meta (
-    chave TEXT PRIMARY KEY,
-    valor TEXT
-);
-
--- Trechos de notas (chunking)
-CREATE TABLE IF NOT EXISTS trechos (
-    id            INTEGER PRIMARY KEY,
-    nota_id       INTEGER NOT NULL REFERENCES notas(id) ON DELETE CASCADE,
-    ordem         INTEGER NOT NULL,
-    titulo_secao  TEXT,
-    texto         TEXT NOT NULL,
-    tokens        INTEGER NOT NULL,
-    hash          TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_trechos_nota ON trechos(nota_id);
-CREATE INDEX IF NOT EXISTS idx_trechos_hash ON trechos(hash);
-
--- FTS5 para busca lexical por trechos
-CREATE VIRTUAL TABLE IF NOT EXISTS trechos_fts USING fts5(
-    texto, titulo_secao,
-    tokenize = 'unicode61 remove_diacritics 2'
-);  -- rowid = trechos.id, escrito na mesma transação
-
--- Vetores de embeddings (chave composta: hash, modelo, dim)
-CREATE TABLE IF NOT EXISTS vetores (
-    hash      TEXT NOT NULL,
-    modelo    TEXT NOT NULL,
-    dim       INTEGER NOT NULL,
-    vetor     BLOB NOT NULL,  -- float32, normalizado L2=1
-    PRIMARY KEY (hash, modelo, dim)
-);
-"""
+# Fonte única do DDL, definida em mnemo.indexador e re-exportada aqui
+# para compatibilidade (sem ciclo de importação).
+from mnemo.indexador import _ESQUEMA as ESQUEMA_MEMORIA
 
 # Adiciona coluna md5 à tabela notas existente
 MIGRACAO_NOTAS_MD5 = """

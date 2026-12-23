@@ -200,12 +200,8 @@ class ConflictResolver:
         }
 
     def _separar_frontmatter(self, conteudo: str) -> Tuple[List[str], str]:
-        linhas = conteudo.splitlines()
-        if linhas and linhas[0].strip() == "---":
-            for i in range(1, len(linhas)):
-                if linhas[i].strip() == "---":
-                    return linhas[1:i], "\n".join(linhas[i + 1:])
-        return [], conteudo
+        from mnemo.indexador import separar_frontmatter
+        return separar_frontmatter(conteudo)
 
     def _parse_frontmatter(self, linhas_fm: List[str]) -> Dict[str, Any]:
         import yaml
