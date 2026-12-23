@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import hmac
 import os
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -119,7 +120,7 @@ class GitBisectRequest(BaseModel):
     inicio: str
     fim: str
     teste_id: str  # perfil registado (nunca comando shell arbitrário)
-    timeout: float = 30.0
+    timeout: float = Field(default=30.0, ge=0.1, le=300)
 
 
 # --- Specialized Agents Models ---
@@ -1021,14 +1022,18 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
             # resultado também fica persistida como 'failed' (não UPDATE de linha
             # inexistente).
             with s.write_lock:
-                s.git._get_connection().execute(
-                    """INSERT INTO agente_especializado_execucoes
-                       (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em)
-                       VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, CURRENT_TIMESTAMP)""",
-                    (agent_id, task_id, json.dumps(pedido.input),
-                     json.dumps({}), json.dumps([]), json.dumps({}), pedido.dry_run)
-                )
-                s.git._get_connection().commit()
+                try:
+                    s.git._get_connection().execute(
+                        """INSERT INTO agente_especializado_execucoes
+                           (agente_id, task_id, input, output, findings, metricas, status, erro, tempo_ms, dry_run, criado_em)
+                           VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, 0, ?, CURRENT_TIMESTAMP)""",
+                        (agent_id, task_id, json.dumps(pedido.input),
+                         json.dumps({}), json.dumps([]), json.dumps({}), pedido.dry_run)
+                    )
+                    s.git._get_connection().commit()
+                except sqlite3.IntegrityError as exc:
+                    s.git._get_connection().rollback()
+                    raise HTTPException(409, f"Execução duplicada para task_id {task_id}: {exc}")
 
             def _execute_agent_bg():
                 import asyncio

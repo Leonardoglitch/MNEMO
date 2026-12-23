@@ -207,7 +207,7 @@ class GitLikeStore:
             CREATE TABLE IF NOT EXISTS agente_especializado_execucoes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 agente_id TEXT NOT NULL REFERENCES agentes_especializados(id),
-                task_id TEXT NOT NULL,            -- UUID da task
+                task_id TEXT NOT NULL UNIQUE,     -- UUID da task
                 input JSON NOT NULL,              -- Input da execução
                 output JSON,                      -- Output/resultados
                 findings JSON,                    -- Findings serializados
@@ -247,6 +247,20 @@ class GitLikeStore:
             CREATE INDEX IF NOT EXISTS idx_findings_severidade ON agente_findings(severidade);
             CREATE INDEX IF NOT EXISTS idx_findings_categoria ON agente_findings(categoria);
             CREATE INDEX IF NOT EXISTS idx_findings_agente ON agente_findings(agente_id);
+        """)
+        con.commit()
+
+        # Migração: bases antigas podem ter task_id duplicado (sem UNIQUE).
+        # Remove duplicados mantendo a execução mais recente e cria índice único.
+        con.execute("""
+            DELETE FROM agente_especializado_execucoes
+            WHERE id NOT IN (
+                SELECT MAX(id) FROM agente_especializado_execucoes GROUP BY task_id
+            )
+        """)
+        con.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_agente_execucoes_task_unique
+            ON agente_especializado_execucoes(task_id)
         """)
         con.commit()
 

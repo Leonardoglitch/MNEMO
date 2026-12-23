@@ -49,7 +49,14 @@ def executar_perfil(
         raise ValueError(f"Perfil de teste desconhecido: {nome}")
     argv = list(TEST_PROFILES[nome])
 
-    env = dict(os.environ)
+    # Whitelist: perfis de bisect não devem herdar credenciais do servidor
+    # (NVIDIA_API_KEY, MNEMO_API_TOKEN, etc.).
+    nomes_ambiente = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
+        "HOME", "USERPROFILE", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME",
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() in nomes_ambiente}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["MNEMO_COMMIT"] = commit
     if raiz_vault is not None:
         env["MNEMO_VAULT"] = str(raiz_vault)

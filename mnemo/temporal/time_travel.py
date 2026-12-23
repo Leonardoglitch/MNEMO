@@ -181,6 +181,11 @@ class TimeTravel:
         num diretório temporário com o snapshot do commit correspondente.
         """
         from mnemo.temporal.test_profiles import executar_perfil
+        import time
+
+        if not (0.1 <= timeout <= 300):
+            raise ValueError("timeout de bisect fora do intervalo permitido (0.1..300s)")
+        prazo = time.monotonic() + 600.0
 
         bom = self._resolve_ref(inicio)
         mau = self._resolve_ref(fim)
@@ -203,6 +208,8 @@ class TimeTravel:
 
         esquerda, direita = 0, len(cadeia) - 1
         while esquerda < direita:
+            if time.monotonic() > prazo:
+                raise TimeoutError("Bisect excedeu o limite global de tempo")
             meio = (esquerda + direita) // 2
             if self._executar_teste(teste_id, cadeia[meio], timeout) == 0:
                 esquerda = meio + 1
