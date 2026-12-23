@@ -159,7 +159,7 @@ class ClienteNVIDIA:
                         "messages": mensagens,
                         "max_tokens": max_tokens,
                         "temperature": temperatura,
-                        "chat_template_kwargs": {"enable_thinking": False},
+                        "chat_template_kwargs": {"enable_thinking": self.ativar_pensamento},
                     }
                     if ferramentas and not stream:
                         corpo["tools"] = [esquema_openai(f) for f in ferramentas]

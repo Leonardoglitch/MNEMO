@@ -108,7 +108,6 @@ class ContentExtractor:
             '.kt': 'kotlin', '.scala': 'scala', '.r': 'r', '.m': 'matlab',
             '.sh': 'bash', '.sql': 'sql', '.html': 'html', '.css': 'css',
             '.json': 'json', '.yaml': 'yaml', '.yml': 'yaml', '.xml': 'xml',
-            '.md': 'markdown', '.txt': 'text',
         }
     
     def extract(self, path: Union[str, Path]) -> ExtractedContent:
@@ -190,7 +189,6 @@ class ContentExtractor:
                 'images': page_images,
                 'char_count': len(text)
             })
-            all_text.append(text)
             images.extend(page_images)
         
         content.text = "\n\n".join(all_text)
@@ -472,42 +470,24 @@ class LayoutLMEmbedder:
 
 
 class ProjectionHead:
-    """Projection head para alinhar espaços latentes multimodais."""
-    
+    """Normaliza a dimensão dos embeddings por truncamento/padding determinístico.
+
+    Não há alinhamento aprendido: um projection head com pesos aleatórios e
+    ``eval()`` distorceria os embeddings sem qualquer treino ou checkpoint.
+    """
+
     def __init__(self, input_dim: int = 768, hidden_dim: int = 1024, output_dim: int = 768) -> None:
         self.input_dim = input_dim
+        self.hidden_dim = hidden_dim
         self.output_dim = output_dim
-        
-        if TORCH_AVAILABLE:
-            import torch  # type: ignore[import-not-found]
-            import torch.nn as nn  # type: ignore[import-not-found]
-            self.model = nn.Sequential(
-                nn.Linear(input_dim, hidden_dim),
-                nn.GELU(),
-                nn.LayerNorm(hidden_dim),
-                nn.Linear(hidden_dim, output_dim),
-                nn.LayerNorm(output_dim)
-            ).to("cuda" if torch.cuda.is_available() else "cpu")
-            self.model.eval()
-        else:
-            self.model = None
-    
+
     def project(self, embedding: np.ndarray) -> np.ndarray:
-        """Projeta embedding para espaço unificado."""
-        if self.model is None:
-            # Fallback: truncation/padding simples
-            if len(embedding) > self.output_dim:
-                return embedding[:self.output_dim]
-            elif len(embedding) < self.output_dim:
-                return np.pad(embedding, (0, self.output_dim - len(embedding)))
-            return embedding
-        
-        with torch.no_grad():
-            tensor = torch.from_numpy(embedding).unsqueeze(0).float()
-            if torch.cuda.is_available():
-                tensor = tensor.cuda()
-            projected = self.model(tensor)
-            return projected.cpu().numpy().flatten().astype(np.float32)
+        """Ajusta a dimensão do embedding para ``output_dim`` de forma determinística."""
+        if len(embedding) > self.output_dim:
+            return embedding[:self.output_dim]
+        if len(embedding) < self.output_dim:
+            return np.pad(embedding, (0, self.output_dim - len(embedding)))
+        return embedding
 
 
 class MultimodalEmbedder:

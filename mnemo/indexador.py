@@ -175,7 +175,7 @@ class _MaterializedCursor:
         return list(linhas)
 
     def __iter__(self) -> Iterator[Any]:
-        return iter(self._rows)
+        return iter(self._rows[self._pos:])
 
     def close(self) -> None:
         pass

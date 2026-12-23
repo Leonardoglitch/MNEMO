@@ -61,6 +61,12 @@ def chunker(
                                      sobreposicao_frases, chars_por_token))
         return trechos
 
+    # Texto antes do primeiro cabeçalho (prefácio) não pode ser descartado.
+    preambulo = corpo[:matches[0].start()].strip()
+    if preambulo:
+        trechos.extend(_partir_secao("", preambulo, trecho_tokens_alvo, trecho_tokens_max,
+                                     sobreposicao_frases, chars_por_token))
+
     # Processa cada secção entre cabeçalhos
     for i, match in enumerate(matches):
         nivel = len(match.group(1))
