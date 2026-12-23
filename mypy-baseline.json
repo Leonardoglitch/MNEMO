@@ -36,12 +36,6 @@
     },
     {
       "file": "api_memoria.py",
-      "message": "Argument 2 to \"blame\" of \"TimeTravel\" has incompatible type \"str | None\"; expected \"str\" ",
-      "code": "arg-type",
-      "count": 1
-    },
-    {
-      "file": "api_memoria.py",
       "message": "Function is missing a return type annotation ",
       "code": "no-untyped-def",
       "count": 4
@@ -56,13 +50,7 @@
       "file": "api_memoria.py",
       "message": "Item \"None\" of \"GitLikeStore | None\" has no attribute \"_get_connection\" ",
       "code": "union-attr",
-      "count": 17
-    },
-    {
-      "file": "api_memoria.py",
-      "message": "Item \"None\" of \"GitLikeStore | None\" has no attribute \"read_lock\" ",
-      "code": "union-attr",
-      "count": 1
+      "count": 16
     },
     {
       "file": "api_memoria.py",
@@ -87,12 +75,6 @@
       "message": "Argument 1 to \"__delitem__\" of \"dict\" has incompatible type \"int\"; expected \"str\" ",
       "code": "arg-type",
       "count": 2
-    },
-    {
-      "file": "chat.py",
-      "message": "Argument 2 to \"blame\" of \"TimeTravel\" has incompatible type \"str | None\"; expected \"str\" ",
-      "code": "arg-type",
-      "count": 1
     },
     {
       "file": "chat.py",
@@ -840,21 +822,9 @@
     },
     {
       "file": "mnemo/memoria/multimodal.py",
-      "message": "Incompatible types in assignment (expression has type \"None\", variable has type \"Sequential\") ",
-      "code": "assignment",
-      "count": 1
-    },
-    {
-      "file": "mnemo/memoria/multimodal.py",
       "message": "Incompatible types in assignment (expression has type \"TokenizersBackend | SentencePieceBackend\", variable has type \"None\") ",
       "code": "assignment",
       "count": 1
-    },
-    {
-      "file": "mnemo/memoria/multimodal.py",
-      "message": "Invalid \"type: ignore\" comment ",
-      "code": "syntax",
-      "count": 3
     },
     {
       "file": "mnemo/memoria/multimodal.py",
@@ -866,13 +836,13 @@
       "file": "mnemo/memoria/multimodal.py",
       "message": "Returning Any from function declared to return \"ndarray[tuple[Any, ...], dtype[Any]]\" ",
       "code": "no-any-return",
-      "count": 6
+      "count": 5
     },
     {
       "file": "mnemo/memoria/multimodal.py",
       "message": "Unused \"type: ignore\" comment ",
       "code": "unused-ignore",
-      "count": 32
+      "count": 26
     },
     {
       "file": "mnemo/memoria/retain.py",

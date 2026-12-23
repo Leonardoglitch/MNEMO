@@ -2,7 +2,7 @@
 
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
-![Tests](https://img.shields.io/badge/tests-292%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-340%20passing-brightgreen)
 ![Mypy](https://img.shields.io/badge/mypy--strict-core%20project-blue)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -187,7 +187,7 @@ python chat.py
 
 ```bash
 python -m pytest tests/ -v
-# 292 testes: ver secção "Estrutura de Testes"
+# 340 testes: ver secção "Estrutura de Testes"
 # A suite é idempotente: pode ser executada duas vezes seguidas sem limpeza.
 ```
 
@@ -235,7 +235,7 @@ tests/
 └── test_timeline.py             # Linha temporal
 ```
 
-**Total: 292 testes** (confirmado por execução real)
+**Total: 340 testes** (confirmado por execução real)
 
 ### Convenções de Código
 

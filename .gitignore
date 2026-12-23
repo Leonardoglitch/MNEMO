@@ -17,6 +17,9 @@ env/
 # Environment variables
 .env
 agent.md
+test_export.json
+verify_import.txt
+teste_embeddings.py
 
 
 # Vault generated files
