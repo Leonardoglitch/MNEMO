@@ -32,7 +32,7 @@ from mnemo import FerramentasVault, TokenCounter, PermissaoNegada
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
-    NvidiaEmbeddings, IndiceVetorial,
+    NvidiaEmbeddings, FakeEmbeddings, IndiceVetorial,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
@@ -95,6 +95,23 @@ INSTRUCAO_SISTEMA = (
     "- `/delete <id>` — elimina uma sessão do histórico\n"
     "- Ao sair, o histórico é gravado automaticamente em historico/\n"
 )
+
+
+def inicializar_embeddings(config: Config, ui: ChatUI) -> Any:
+    """Cria o provider de embeddings com fallback local se a API NVIDIA falhar.
+
+    A NVIDIA pode devolver HTTP 400 ``DEGRADED function cannot be invoked``
+    temporariamente; nesse caso usa ``FakeEmbeddings`` (determinísticos, locais)
+    para que o vault, o histórico e a memória continuem operacionais offline.
+    """
+    embed_model = config.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
+    try:
+        provider = NvidiaEmbeddings(modelo=embed_model)
+        _ = provider.dim  # força descoberta da dimensão junto à API
+        return provider
+    except ErroModeloNVIDIA as exc:
+        ui.console.print(f"[warning]Embeddings NVIDIA indisponíveis ({exc}); a usar modo local (semântica aproximada).[/warning]")
+        return FakeEmbeddings(dim=int(config.get("dim_embeddings", 512)))
 
 
 def carregar_env(caminho: str = ".env") -> None:
@@ -247,6 +264,7 @@ def main() -> None:
     parser.add_argument("--modelo", default=None, help="ID do modelo NVIDIA")
     parser.add_argument("--theme", default=None, choices=["auto", "dark", "light"], help="Tema de cores")
     parser.add_argument("--save-config", action="store_true", help="Gravar vault/modelo/theme como padrão")
+    parser.add_argument("--no-mascote", action="store_true", help="Ocultar mascote no painel de boas-vindas")
     args = parser.parse_args()
 
     carregar_env()
@@ -259,6 +277,8 @@ def main() -> None:
         config.set("model_default", args.modelo)
     if args.theme:
         config.set("theme", args.theme)
+    if args.no_mascote:
+        config.set("show_mascote", False)
     if args.save_config:
         config.save()
 
@@ -348,11 +368,8 @@ def main() -> None:
         indice = None
 
         if memoria_auto:
-            embed_model = config.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
-            provider = NvidiaEmbeddings(
-                modelo=embed_model,
-            )
-            # Usa a dimensão real do provider (detectada via API), não o config
+            provider = inicializar_embeddings(config, ui)
+            # Usa a dimensão real do provider (detectada via API ou fallback local)
             indice = IndiceVetorial(provider.dim)
             # Carrega vetores existentes do índice
             rows = vault.indexador.con.execute(
@@ -722,12 +739,21 @@ def main() -> None:
                         ui.console.print("[success]Contador de tokens desativado.[/success]")
                     else:
                         ui.print_error("Uso: /config tokens on|off")
+                elif parts[1] == "mascote" and len(parts) == 3:
+                    if parts[2].lower() in ("on", "true", "1", "yes"):
+                        ui.set_config("show_mascote", "true")
+                        ui.console.print("[success]Mascote ativado (aplica-se ao próximo arranque).[/success]")
+                    elif parts[2].lower() in ("off", "false", "0", "no"):
+                        ui.set_config("show_mascote", "false")
+                        ui.console.print("[success]Mascote desativado (aplica-se ao próximo arranque).[/success]")
+                    else:
+                        ui.print_error("Uso: /config mascote on|off")
                 elif parts[1] == "reset":
                     ui.config.data = {**DEFAULTS}
                     ui.config.save()
                     ui.console.print("[success]Config resetado para padrões.[/success]")
                 else:
-                    ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config reset")
+                    ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config mascote on|off  |  /config reset")
                 continue
 
             if texto.startswith("/memoria"):

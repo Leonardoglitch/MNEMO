@@ -22,6 +22,7 @@ DEFAULTS: Dict[str, Any] = {
         "nvidia/gpt-oss-20b",
     ],
     "show_tokens": True,                 # mostrar contador de tokens
+    "show_mascote": True,                # mostrar mascote no painel de boas-vindas
     # Memória (Retain/Recall/Reflect)
     "NVIDIA_EMBED_MODEL": "nvidia/nemotron-3.5-embed-1b",
     "dim_embeddings": 512,

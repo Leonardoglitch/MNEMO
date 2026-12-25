@@ -1,5 +1,7 @@
 # MNEMO — Vault Pessoal com IA
 
+![Mascote MNEMO](assets/mnemo.png)
+
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
 ![Tests](https://img.shields.io/badge/tests-340%20passing-brightgreen)
@@ -62,6 +64,8 @@ cp .env.example .env
 
 A configuração persistente fica em `~/.mnemo/config.json` (criado automaticamente).
 Pode definir vault/modelo/tema padrão via CLI e gravar com `--save-config`.
+O mascote pixel art acompanha o painel de boas-vindas; para o ocultar use `--no-mascote`
+ou `/config mascote off` (reativa com `/config mascote on`).
 
 ## Início rápido da API
 

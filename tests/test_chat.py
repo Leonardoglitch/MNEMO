@@ -52,6 +52,29 @@ def chamada_ferramenta(id_, nome, argumentos):
     }
 
 
+def test_fallback_embeddings_local_quando_nvidia_degrada(monkeypatch, capsys):
+    from chat_ui import ChatUI
+    from config import Config
+    from mnemo.memoria import FakeEmbeddings
+    from mnemo.modelo_nvidia import ErroModeloNVIDIA
+
+    chamadas = []
+
+    def _nvidia_falha(self, textos, input_type="passage", dimensions=None):
+        chamadas.append(textos)
+        raise ErroModeloNVIDIA("Erro embeddings não recuperável: HTTP Error 400: DEGRADED function cannot be invoked")
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    monkeypatch.setattr("chat.NvidiaEmbeddings.embed", _nvidia_falha)
+    ui = ChatUI(Config({"theme": "dark"}))
+    provider = chat.inicializar_embeddings(Config({"theme": "dark", "dim_embeddings": 512}), ui)
+
+    assert isinstance(provider, FakeEmbeddings)
+    assert provider.dim == 512
+    assert chamadas  # tentou a API antes de degradar
+    assert "modo local" in capsys.readouterr().out
+
+
 def test_resposta_direta_sem_ferramentas(vault):
     cliente = ClienteFalso([{"role": "assistant", "content": "Olá!"}])
     mensagens = [{"role": "user", "content": "oi"}]

@@ -176,6 +176,11 @@ class ChatUI:
                 "success": "green",
                 "muted": "dim white",
                 "prompt": "bold cyan",
+                "mascote.navy": "#1B4D7A",
+                "mascote.blue": "#147AC2",
+                "mascote.cyan": "#33CCD2",
+                "mascote.light": "#20B0D0",
+                "mascote.face": "#B7EFE6",
             })
         else:
             return Theme({
@@ -185,6 +190,11 @@ class ChatUI:
                 "success": "green",
                 "muted": "dim black",
                 "prompt": "bold blue",
+                "mascote.navy": "#0C2D50",
+                "mascote.blue": "#147AC2",
+                "mascote.cyan": "#33CCD2",
+                "mascote.light": "#20B0D0",
+                "mascote.face": "#A8E4D9",
             })
 
     # ------------------------------------------------------------------ prompt_toolkit
@@ -240,19 +250,31 @@ class ChatUI:
 
     # ------------------------------------------------------------------ public API
     def welcome(self, vault: str, model: str) -> None:
+        from mnemo.mascote import construir_texto_mascote, suporta_meios_blocos
+
         self.console.print()
-        self.console.print(
-            Panel.fit(
-                f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]\n"
-                "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
-                "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
-                "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
-                "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
-                "[prompt]sair[/prompt]",
-                title="Bem-vindo",
-                border_style="info",
-            )
+        painel = Panel.fit(
+            f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]\n"
+            "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
+            "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
+            "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
+            "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
+            "[prompt]sair[/prompt]",
+            title="Bem-vindo",
+            border_style="info",
         )
+        if (
+            self.config.get("show_mascote", True)
+            and self.console.width >= 70
+            and suporta_meios_blocos(self.console)
+        ):
+            grid = Table.grid(padding=(0, 2))
+            grid.add_column()
+            grid.add_column()
+            grid.add_row(construir_texto_mascote(self.console), painel)
+            self.console.print(grid)
+        else:
+            self.console.print(painel)
 
     @contextmanager
     def thinking(self) -> Generator[None, None, None]:
