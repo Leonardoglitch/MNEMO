@@ -278,8 +278,9 @@ class ChatUI:
             bottom_toolbar=lambda: [("class:barra", self._barra_texto)],
             style=Style.from_dict({
                 "prompt-arrow": cor_seta,
-                "barra": "ansicyan" if self.config.get("theme", "auto") != "light" else "ansiblue",
-                "separador": "ansiwhite",
+                # Sem cor própria: usa o fundo/cor normais do terminal
+                "barra": "",
+                "separador": "",
             }),
         )
         self._completer = completer
@@ -350,7 +351,9 @@ class ChatUI:
                 self.console.print(grid)
             else:
                 self.console.print("\n".join(linhas))
-            self.console.print(f"[muted]{separador}[/muted]" if suporta_barras(encoding) else separador)
+            # Espaço de folga após os pés da mascote antes da linha divisória
+            self.console.print()
+            self.console.print(separador)
             return
         else:
             linhas.append(f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]")
