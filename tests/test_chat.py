@@ -78,6 +78,16 @@ def test_fallback_embeddings_local_quando_nvidia_degrada(monkeypatch):
     assert avisos == []  # nasce offline: não há transição a anunciar
 
 
+def test_ao_tool_regista_nomes(vault):
+    cliente = ClienteFalso([chamada_ferramenta("c1", "search", {"consulta": "orçamento"}), {"role": "assistant", "content": "ok"}])
+    vistos = []
+    chat.executar_ciclo_ferramentas(
+        cliente, vault, [{"role": "user", "content": "oi"}],
+        ao_tool=vistos.append,
+    )
+    assert vistos == ["search"]
+
+
 def test_resposta_direta_sem_ferramentas(vault):
     cliente = ClienteFalso([{"role": "assistant", "content": "Olá!"}])
     mensagens = [{"role": "user", "content": "oi"}]

@@ -127,8 +127,11 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         def show_status(self, *args, **kwargs):
             self.saidas.append(("status", kwargs.get("estado").online))
 
-        def prompt(self, texto="Tu: "):
-            return self._session.prompt(texto)
+        def prompt(self, texto=None):
+            return self._session.prompt(texto or "")
+
+        def atualizar_barra(self, texto):
+            self.barra = texto
 
         def confirm(self, *args, **kwargs):
             return True
@@ -161,7 +164,7 @@ def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
     assert Config().validate(str(tmp_path)) == []
 
 
-def test_welcome_painel_expandido_sem_dica():
+def test_welcome_barra_hermes_sem_dica():
     from mnemo.estado import ResumoPainel
 
     buf = io.StringIO()
@@ -185,18 +188,21 @@ def test_welcome_painel_expandido_sem_dica():
         resumo=resumo,
     )
     texto = buf.getvalue()
-    # Secções 1-5 presentes
-    assert "● Offline" in texto
-    assert "API NVIDIA degradada (HTTP 400)" in texto
-    assert "LLM" in texto and "Emb" in texto
-    assert "/online para reconectar" in texto
-    assert "Notas: 9" in texto and "Trechos: 15" in texto and "FTS5: 260 KB" in texto
-    assert "Pastas:" in texto
-    assert "Git:" in texto and "24 commits" in texto
-    assert "Vault:" in texto and "Sistema:" in texto and "Sessão:" in texto
+    # Barra aberta de 3 linhas + separador, sem caixa fechada
+    assert "Welcome to MNEMO — vault-teste · 9 notas · 15 tr. · main:24" in texto
+    assert "Type your message or /help for commands." in texto
+    assert "● Offline — NVIDIA degradada (HTTP 400) · /online" in texto
+    assert "───" in texto
+    assert "┌" not in texto and "│" not in texto
     # Secção 6 (Dica) ausente
     assert "Dica" not in texto
     assert "funcionam sem a NVIDIA" not in texto
+
+
+def test_atualizar_barra_sem_tty():
+    ui = ChatUI(Config({"theme": "dark"}))
+    ui.atualizar_barra("● Offline · vault-teste")
+    assert ui._barra_texto == "● Offline · vault-teste"
 
 
 def test_welcome_sem_estado_mantem_comportamento():

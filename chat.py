@@ -29,6 +29,11 @@ from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 
 from mnemo import FerramentasVault, TokenCounter, PermissaoNegada
+from mnemo.barra import (
+    MetricaTurno,
+    formatar_barra_inicial,
+    formatar_barra_turno,
+)
 from mnemo.estado import EstadoConexao, ResumoPainel
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
@@ -241,7 +246,9 @@ def carregar_env(caminho: str = ".env") -> None:
 
 def executar_ciclo_ferramentas(
     cliente: ClienteNVIDIA, vault: FerramentasVault, mensagens: List[Dict[str, Any]], 
-    shutdown_check: Optional[Callable[[], bool]] = None, token_counter: Optional[TokenCounter] = None
+    shutdown_check: Optional[Callable[[], bool]] = None,
+    token_counter: Optional[TokenCounter] = None,
+    ao_tool: Optional[Callable[[str], None]] = None,
 ) -> tuple[str, Dict[str, int]]:
     """Envia mensagens ao modelo e executa as ferramentas que ele pedir.
     
@@ -284,6 +291,8 @@ def executar_ciclo_ferramentas(
                 raise KeyboardInterrupt("Shutdown requested")
             
             nome = pedido["function"]["name"]
+            if ao_tool is not None:
+                ao_tool(nome)
             args_str = pedido["function"]["arguments"] or "{}"
             try:
                 argumentos = json.loads(args_str)
@@ -467,6 +476,18 @@ def main() -> None:
         provider: Optional[AutoEmbeddings] = None
         indice = None
 
+        resumo = ResumoPainel()
+
+        def atualizar_barra_estado() -> None:
+            ui.atualizar_barra(
+                formatar_barra_inicial(
+                    estado,
+                    resumo,
+                    nome_modelo,
+                    vault=vault.armazenamento.perms.raiz.name,
+                )
+            )
+
         def reconstruir_memoria_se_ativa() -> None:
             nonlocal indice, retain, recall, reflect
             if memoria_auto and provider is not None:
@@ -480,6 +501,7 @@ def main() -> None:
             )
             if bem_vindo_mostrado:
                 reconstruir_memoria_se_ativa()
+                atualizar_barra_estado()
                 ui.mostrar_estado(estado, detalhe=motivo if not emb_online else None)
 
         mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
@@ -530,6 +552,7 @@ def main() -> None:
 
         resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
         ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
+        atualizar_barra_estado()
         bem_vindo_mostrado = True
 
         # Título da conversa (extraído da 1.ª pergunta do utilizador)
@@ -564,11 +587,20 @@ def main() -> None:
                 continue
 
             # Recall automático (memória) antes de processar a mensagem
+            from dataclasses import replace as _replace
+            t0 = time.monotonic()
+            metrica = MetricaTurno(
+                modelo=nome_modelo,
+                estado=estado,
+                em_curso=True,
+                orcamento_tokens=int(config.get("budget_tokens", 2000)),
+            )
             contexto_memoria = None
             if memoria_auto and recall and reflect:
                 budget = config.get("budget_tokens", 2000)
                 resultados = recall.recall(texto, k=8, budget_tokens=budget)
                 if resultados:
+                    metrica = _replace(metrica, recall_trechos=len(resultados))
                     contexto_memoria = reflect.construir_contexto(texto, resultados, budget)
                     # Injeta contexto no system message temporariamente
                     mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
@@ -760,6 +792,7 @@ def main() -> None:
                     provider.forcar_local()
                     reconstruir_memoria_se_ativa()
                 estado = estado.com(embeddings_ok=False, motivo="modo local forçado")
+                atualizar_barra_estado()
                 ui.mostrar_estado(estado, detalhe="modo local forçado")
                 continue
 
@@ -781,6 +814,7 @@ def main() -> None:
                     embeddings_ok=emb_ok and not offline_forcado,
                     motivo=None if (llm_novo and emb_ok and not offline_forcado) else (detalhe or "modo local forçado"),
                 )
+                atualizar_barra_estado()
                 ui.mostrar_estado(estado, detalhe=estado.motivo)
                 continue
 
@@ -1743,23 +1777,33 @@ def main() -> None:
                     ui.print_error("API NVIDIA indisponível; use /online para tentar reconectar ou trabalhe com os comandos do vault.")
                     mensagens.pop()
                     continue
-                with ui.thinking():
+                def _registar_tool(nome_tool: str) -> None:
+                    nonlocal metrica
+                    metrica = _replace(metrica, ferramentas=metrica.ferramentas + (nome_tool,))
+                    ui.atualizar_barra(formatar_barra_turno(metrica))
+
+                with ui.thinking(detalhe=formatar_barra_turno(metrica)):
                     resposta_texto, usage = executar_ciclo_ferramentas(
                         cliente, vault, mensagens,
                         shutdown_check=lambda: shutdown_requested,
-                        token_counter=token_counter
+                        token_counter=token_counter,
+                        ao_tool=_registar_tool,
                     )
                 if resposta_texto.startswith("(demasiados pedidos"):
                     ui.print_error(resposta_texto)
                     mensagens.pop()
                     continue
                 ui.print_response(resposta_texto)
-                # Mostra contador de tokens se habilitado
+                # Atualiza a barra inferior com os tokens reais do turno
                 if config.get("show_tokens"):
-                    ui.print_token_usage(
-                        token_counter.get_turn_summary(),
-                        token_counter.get_session_summary()
+                    metrica = _replace(
+                        metrica,
+                        tokens_turno=token_counter.turn_total,
+                        tokens_sessao=token_counter.session_total,
+                        segundos=time.monotonic() - t0,
+                        em_curso=False,
                     )
+                    ui.atualizar_barra(formatar_barra_turno(metrica))
                     token_counter.reset_turn()
                 
                 # Verifica citações na resposta (Reflect)
@@ -1784,6 +1828,7 @@ def main() -> None:
                 continue
             except ErroModeloNVIDIA as e:
                 estado = estado.com(llm_ok=False, motivo=str(e))
+                atualizar_barra_estado()
                 ui.mostrar_estado(estado, detalhe=str(e))
                 mensagens.pop()
                 continue

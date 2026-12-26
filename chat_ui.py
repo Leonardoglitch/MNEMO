@@ -158,6 +158,7 @@ class ChatUI:
         self._base_commands: List[str] = []
         self._completer: Optional[CompleterType] = None
         self._session: Optional[PromptSession[Any]] = None
+        self._barra_texto: str = ""
         # NÃO chama _setup_prompt_session aqui - lazy init
 
     @property
@@ -249,11 +250,37 @@ class ChatUI:
             # EOF - sair graciosamente
             event.app.exit(result=EOFError)
 
+        from mnemo.barra import separador_linha, suporta_barras
+
+        encoding = "utf-8"
+        try:
+            import sys
+            encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        except Exception:
+            pass
+        seta = "❯" if suporta_barras(encoding) else ">"
+        sep = separador_linha(80, encoding)
+        cor_seta = (
+            "bold ansibrightcyan"
+            if self.config.get("theme", "auto") != "light"
+            else "bold ansiblue"
+        )
+
+        # `message` aceita StyleAndTextTuples -> seta destacada antes do input.
+        # `bottom_toolbar` é renderizado pelo prompt_toolkit abaixo do input,
+        # refletindo sempre o valor atual de self._barra_texto (sem reconstruir o Layout).
         self._session = PromptSession(
             history=FileHistory(str(Path.home() / ".mnemo" / "chat_history")),
             completer=completer,
             key_bindings=kb,
             complete_while_typing=True,
+            message=[("class:prompt-arrow", f"{seta} ")],
+            bottom_toolbar=lambda: [("class:barra", self._barra_texto)],
+            style=Style.from_dict({
+                "prompt-arrow": cor_seta,
+                "barra": "ansicyan" if self.config.get("theme", "auto") != "light" else "ansiblue",
+                "separador": "ansiwhite",
+            }),
         )
         self._completer = completer
 
@@ -305,60 +332,26 @@ class ChatUI:
                 "[prompt]sair[/prompt]"
             )
         elif resumo is not None and resumo.tem_dados:
-            # 1. Estado agregado + motivo resumido
-            if estado is not None:
-                motivo = _resumir_motivo(estado.motivo) if not estado.online else None
-                linha = formatar_estado(self.console, estado)
-                if motivo:
-                    linha += f"   [muted]{motivo}[/muted]"
-                linhas.append(linha)
+            # Layout estilo Hermes: barra aberta de 3 linhas + separador
+            from mnemo.barra import formatar_boas_vindas, separador_linha, suporta_barras
 
-            # 2. Estado por subsistema
-            llm_cor = "success" if (estado is not None and estado.llm_ok) else "error"
-            emb_cor = "success" if (estado is not None and estado.embeddings_ok) else "error"
-            emb_desc = "NVIDIA" if (estado is not None and estado.embeddings_ok) else "Local (512)"
-            linhas.append(
-                f"  LLM [{llm_cor}]{glifo}[/{llm_cor}]  │  "
-                f"Emb [{emb_cor}]{glifo}[/{emb_cor}] {emb_desc}  │  "
-                "Mem [info]ativa[/info]"
-            )
-            if estado is not None and not estado.online:
-                linhas.append("  [muted]Ação: /online para reconectar[/muted]")
-            linhas.append("")
-
-            # 3. Resumo do vault
-            linhas.append(f"[prompt]Mnemo[/prompt] — [info]{vault}[/info]  │  [info]{model}[/info]")
-            linhas.append(
-                f"  Notas: [info]{resumo.notas}[/info]  │  Trechos: [info]{resumo.trechos}[/info]  │  "
-                f"FTS5: [info]{resumo.fts_kb} KB[/info]"
-            )
-            vetores_desc = resumo.vetores_modelo or str(resumo.vetores)
-            linhas.append(f"  Vetores: [info]{resumo.vetores}[/info] [muted]({vetores_desc})[/muted]")
-            if resumo.pastas:
-                linhas.append(f"  Pastas: [muted]{resumo.pastas}[/muted]")
-
-            # 4. Git temporal
-            if resumo.git_ativo:
-                linhas.append(
-                    f"  Git: [info]ativo[/info] "
-                    f"([muted]{resumo.git_branch}, {resumo.git_commits} commits[/muted])"
-                )
-            linhas.append("")
-
-            # 5. Comandos agrupados
-            linhas.append("[info]Comandos[/info]")
-            linhas.append(
-                "  Vault:   [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
-                "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  [prompt]/tag[/prompt]"
-            )
-            linhas.append(
-                "  Sistema: [prompt]/status[/prompt]  [prompt]/config[/prompt]  "
-                "[prompt]/memoria[/prompt]  [prompt]/git[/prompt]  [prompt]/ajuda[/prompt]"
-            )
-            linhas.append(
-                "  Sessão:  [prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
-                "[prompt]/limpar[/prompt]  [prompt]sair[/prompt]"
-            )
+            encoding = self.console.encoding or "utf-8"
+            linhas = formatar_boas_vindas(vault, resumo, estado, encoding)
+            separador = separador_linha(self.console.width - 2, encoding)
+            if (
+                self.config.get("show_mascote", True)
+                and self.console.width >= 70
+                and suporta_meios_blocos(self.console)
+            ):
+                grid = Table.grid(padding=(0, 2))
+                grid.add_column()
+                grid.add_column()
+                grid.add_row(construir_texto_mascote(self.console), "\n".join(linhas))
+                self.console.print(grid)
+            else:
+                self.console.print("\n".join(linhas))
+            self.console.print(f"[muted]{separador}[/muted]" if suporta_barras(encoding) else separador)
+            return
         else:
             linhas.append(f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]")
             linhas.append(
@@ -385,8 +378,9 @@ class ChatUI:
             self.console.print(painel)
 
     @contextmanager
-    def thinking(self) -> Generator[None, None, None]:
-        with Status("[info]A pensar...[/info]", console=self.console, spinner="dots"):
+    def thinking(self, detalhe: Optional[str] = None) -> Generator[None, None, None]:
+        mensagem = f"[info]{detalhe}[/info]" if detalhe else "[info]A pensar...[/info]"
+        with Status(mensagem, console=self.console, spinner="dots"):
             yield
 
     def print_streaming(self, generator: Generator[Dict[str, Any], None, None]) -> str:
@@ -485,9 +479,14 @@ class ChatUI:
     def print_panel(self, title: str, content: str) -> None:
         self.console.print(Panel(content, title=title, border_style="info"))
 
-    def prompt(self, prompt_text: str = "Tu: ") -> str:
-        result = self.session.prompt(prompt_text).strip()
+    def prompt(self, prompt_text: Optional[str] = None) -> str:
+        # O prefixo "❯ " destacado vem do `message` do PromptSession.
+        result = self.session.prompt().strip()
         return str(result)
+
+    def atualizar_barra(self, texto: str) -> None:
+        """Atualiza a barra inferior do prompt sem fazer I/O."""
+        self._barra_texto = texto
 
     def clear(self) -> None:
         self.console.clear()
