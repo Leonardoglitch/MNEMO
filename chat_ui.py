@@ -30,6 +30,7 @@ from config import Config
 from rich.table import Table
 
 if TYPE_CHECKING:
+    from mnemo.estado import EstadoConexao
     from mnemo.modelo_nvidia import ClienteNVIDIA
 
 
@@ -249,16 +250,39 @@ class ChatUI:
         self.session.completer = self._completer
 
     # ------------------------------------------------------------------ public API
-    def welcome(self, vault: str, model: str) -> None:
+    def mostrar_estado(self, estado: "EstadoConexao", detalhe: Optional[str] = None) -> None:
+        """Imprime a bolinha de estado online/offline numa linha curta."""
+        from mnemo.estado import formatar_estado
+
+        linha = formatar_estado(self.console, estado)
+        if detalhe:
+            linha += f" [muted]({detalhe})[/muted]"
+        self.console.print(linha)
+
+    def welcome(
+        self,
+        vault: str,
+        model: str,
+        estado: Optional["EstadoConexao"] = None,
+    ) -> None:
+        from mnemo.estado import formatar_estado
         from mnemo.mascote import construir_texto_mascote, suporta_meios_blocos
 
         self.console.print()
+        linha_estado = ""
+        if estado is not None:
+            linha_estado = formatar_estado(self.console, estado)
+            if estado.motivo and not estado.online:
+                linha_estado += f" [muted]— modo local: {estado.motivo}[/muted]"
+            linha_estado += "\n"
+
         painel = Panel.fit(
-            f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]\n"
+            f"{linha_estado}[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]\n"
             "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
             "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
             "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
             "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
+            "[prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
             "[prompt]sair[/prompt]",
             title="Bem-vindo",
             border_style="info",
