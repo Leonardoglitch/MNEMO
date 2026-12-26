@@ -278,8 +278,12 @@ class ChatUI:
             bottom_toolbar=lambda: [("class:barra", self._barra_texto)],
             style=Style.from_dict({
                 "prompt-arrow": cor_seta,
-                # Sem cor própria: usa o fundo/cor normais do terminal
-                "barra": "",
+                # O default do prompt_toolkit inverte as cores do bottom_toolbar
+                # (fundo claro); forçamos o fundo normal do terminal (preto) e
+                # o texto na cor padrão, sem reverse.
+                "bottom-toolbar": "bg:#000000 noreverse",
+                "bottom-toolbar.text": "fg:default bg:#000000 noreverse",
+                "barra": "fg:default bg:#000000 noreverse",
                 "separador": "",
             }),
         )
