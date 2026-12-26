@@ -95,6 +95,19 @@ def inicializar_meta(
     con.commit()
 
 
+def definir_modelo_emb(con: sqlite3.Connection, modelo_emb: str, dim_emb: int) -> None:
+    """Define o par (modelo, dim) ativo para o índice vetorial.
+
+    Os vetores anteriores permanecem na tabela ``vetores`` (chave composta por
+    ``hash, modelo, dim``), permitindo alternar entre modo online e local sem
+    perder os embeddings já calculados.
+    """
+    meta_set(con, "modelo_emb", modelo_emb)
+    meta_set(con, "dim_emb", str(dim_emb))
+    incrementar_versao_vetores(con)
+    con.commit()
+
+
 def verificar_modelo_emb(con: sqlite3.Connection, modelo_emb: str, dim_emb: int) -> bool:
     """Verifica se o modelo/dimensão corresponde ao guardado (recusa misturas)."""
     m = meta_get(con, "modelo_emb")

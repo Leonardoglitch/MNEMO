@@ -189,9 +189,10 @@ class FakeEmbeddings:
 class AutoEmbeddings:
     """Provider adaptativo: NVIDIA quando online, FakeEmbeddings em modo local.
 
-    Mantém o caminho de regresso ao online (``tentar_reconexao`` / ``reativar``)
-    e garante sempre a mesma dimensão (``dim``) em ambos os modos, para que o
-    índice vetorial permaneça compatível nas transições.
+    Mantém o caminho de regresso ao online (``tentar_reconexao`` / ``reativar``).
+    Cada modo tem a sua dimensão natural (ex.: NVIDIA 2048 vs local 512); a
+    propriedade ``dim`` devolve sempre a dimensão do modo atualmente ativo,
+    permitindo ao chamador sincronizar o índice vetorial sem misturar vetores.
     """
 
     def __init__(
@@ -203,7 +204,8 @@ class AutoEmbeddings:
         ao_mudar_estado: Optional[Callable[[bool, Optional[str]], None]] = None,
     ) -> None:
         self._modelo_nvidia = modelo or os.environ.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
-        self._dim = dim
+        self._dim_local = dim
+        self._dim_nvidia: Optional[int] = None
         self._chave_api = chave_api
         self._ttl_reconexao = ttl_reconexao
         self._ao_mudar_estado = ao_mudar_estado
@@ -227,7 +229,6 @@ class AutoEmbeddings:
         return NvidiaEmbeddings(
             chave_api=self._chave_api,
             modelo=self._modelo_nvidia,
-            dimensions=self._dim,
         )
 
     def tentar_reconexao(self) -> bool:
@@ -235,10 +236,7 @@ class AutoEmbeddings:
         try:
             nvidia = self._criar_nvidia()
             vecs = nvidia.embed(["teste"], input_type="passage")
-            if vecs.shape[1] != self._dim:
-                raise ErroModeloNVIDIA(
-                    f"Dimensão inesperada da API: {vecs.shape[1]} (esperado {self._dim})"
-                )
+            self._dim_nvidia = int(vecs.shape[1])
             self._nvidia = nvidia
             self._definir_estado(True, None)
             return True
@@ -277,11 +275,13 @@ class AutoEmbeddings:
 
     @property
     def modelo(self) -> str:
-        return self._modelo_nvidia if self._online else f"local-fake-{self._dim}"
+        return self._modelo_nvidia if self._online else f"local-fake-{self._dim_local}"
 
     @property
     def dim(self) -> int:
-        return self._dim
+        if self._online and self._dim_nvidia is not None:
+            return self._dim_nvidia
+        return self._dim_local
 
     @property
     def online(self) -> bool:

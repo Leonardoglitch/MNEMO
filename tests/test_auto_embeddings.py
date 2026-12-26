@@ -41,12 +41,12 @@ def test_dimensions_512_no_corpo_do_pedido(monkeypatch):
 
 def test_auto_embeddings_online(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
-    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 512, dtype=np.float32).reshape(1, 512))
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048))
     provider = AutoEmbeddings(dim=512)
     assert provider.online is True
-    assert provider.dim == 512
+    assert provider.dim == 2048  # dimensão natural do modelo NVIDIA
     assert provider.modelo.startswith("nvidia/")
-    assert provider.embed(["a"]).shape == (1, 512)
+    assert provider.embed(["a"]).shape == (1, 2048)
 
 
 def test_auto_embeddings_degrada_e_recupera(monkeypatch):
@@ -57,18 +57,20 @@ def test_auto_embeddings_degrada_e_recupera(monkeypatch):
     def embed_nvidia(self, textos, input_type="passage", dimensions=None):
         if estado["falha"]:
             raise ErroModeloNVIDIA("HTTP Error 400: DEGRADED function cannot be invoked")
-        return np.array([0.02] * 512, dtype=np.float32).reshape(1, 512)
+        return np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048)
 
     monkeypatch.setattr(NvidiaEmbeddings, "embed", embed_nvidia)
     provider = AutoEmbeddings(dim=512, ao_mudar_estado=lambda ok, motivo: transicoes.append(ok))
     assert provider.online is False
     assert provider.motivo and "DEGRADED" in provider.motivo
+    assert provider.dim == 512
     assert provider.embed(["ola"]).shape == (1, 512)
     assert provider.modelo == "local-fake-512"
 
     estado["falha"] = False
     assert provider.reativar() is True
     assert provider.online is True
+    assert provider.dim == 2048
     assert provider.modelo.startswith("nvidia/")
     assert transicoes == [True]  # começou offline, só houve transição para online
 
@@ -81,13 +83,13 @@ def test_auto_embeddings_cai_para_local_durante_embed(monkeypatch):
     def embed_nvidia(self, textos, input_type="passage", dimensions=None):
         chamadas["n"] += 1
         if chamadas["n"] <= 2:  # init + 1º embed OK
-            return np.array([0.02] * 512, dtype=np.float32).reshape(1, 512)
+            return np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048)
         raise ErroModeloNVIDIA("DEGRADED")
 
     monkeypatch.setattr(NvidiaEmbeddings, "embed", embed_nvidia)
     provider = AutoEmbeddings(dim=512, ao_mudar_estado=lambda ok, motivo: avisos.append(ok))
     assert provider.online is True
-    assert provider.embed(["a"]).shape == (1, 512)
+    assert provider.embed(["a"]).shape == (1, 2048)
     assert provider.embed(["b"]).shape == (1, 512)  # fallback local, sem exceção
     assert provider.online is False
     assert avisos == [True, False]
@@ -95,19 +97,55 @@ def test_auto_embeddings_cai_para_local_durante_embed(monkeypatch):
 
 def test_forcar_local_e_reativar(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
-    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 512, dtype=np.float32).reshape(1, 512))
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048))
     provider = AutoEmbeddings(dim=512)
+    assert provider.dim == 2048
     provider.forcar_local()
     assert provider.online is False
     assert provider.motivo == "modo local forçado"
+    assert provider.dim == 512
     assert provider.embed(["a"]).shape == (1, 512)
     assert provider.reativar() is True
+    assert provider.dim == 2048
 
 
-def test_dimensao_inesperada_cai_para_local(monkeypatch):
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
-    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 1024, dtype=np.float32).reshape(1, 1024))
-    provider = AutoEmbeddings(dim=512)
-    assert provider.online is False
-    assert "1024" in (provider.motivo or "")
-    assert provider.embed(["a"]).shape == (1, 512)
+def test_construir_memoria_com_indice_nvidia_2048_e_fallback_local(monkeypatch, tmp_path):
+    """Cenário real: índice NVIDIA/2048 existente + queda para local-fake-512/512."""
+    import chat
+    from config import Config
+    from mnemo import FerramentasVault
+    from mnemo.memoria import definir_modelo_emb, verificar_modelo_emb
+
+    (tmp_path / "notas" / "projetos").mkdir(parents=True)
+    (tmp_path / ".vault").mkdir()
+    (tmp_path / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+    with FerramentasVault(tmp_path) as vault:
+        definir_modelo_emb(vault.indexador.con, "nvidia/nemotron-3.5-embed-1b", 2048)
+        vault.indexador.con.execute(
+            "INSERT OR REPLACE INTO vetores (hash, modelo, dim, vetor) VALUES (?, ?, ?, ?)",
+            ("abc", "nvidia/nemotron-3.5-embed-1b", 2048, np.zeros(2048, dtype=np.float32).tobytes()),
+        )
+        vault.indexador.con.commit()
+
+        # Provider que nasce offline (DEGRADED)
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+        monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: (_ for _ in ()).throw(ErroModeloNVIDIA("DEGRADED")))
+        provider = chat.inicializar_embeddings(Config({"dim_embeddings": 512}))
+        indice, retain, recall, reflect = chat.construir_memoria(vault, Config(), provider)
+
+        assert provider.modelo == "local-fake-512"
+        assert provider.dim == 512
+        assert verificar_modelo_emb(vault.indexador.con, "local-fake-512", 512)
+        assert retain.modelo_emb == "local-fake-512"
+
+        # Volta a online: vetores NVIDIA originais intactos e meta reatualizado
+        monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048))
+        assert provider.reativar() is True
+        indice2, retain2, recall2, reflect2 = chat.construir_memoria(vault, Config(), provider)
+        assert verificar_modelo_emb(vault.indexador.con, "nvidia/nemotron-3.5-embed-1b", 2048)
+        assert retain2.modelo_emb == "nvidia/nemotron-3.5-embed-1b"
+        rows = vault.indexador.con.execute("SELECT hash FROM vetores WHERE modelo = ? AND dim = ?", ("nvidia/nemotron-3.5-embed-1b", 2048)).fetchall()
+        assert rows == [("abc",)]

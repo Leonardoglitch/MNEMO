@@ -34,6 +34,7 @@ from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
     AutoEmbeddings, IndiceVetorial,
+    definir_modelo_emb,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
@@ -96,6 +97,60 @@ INSTRUCAO_SISTEMA = (
     "- `/delete <id>` — elimina uma sessão do histórico\n"
     "- Ao sair, o histórico é gravado automaticamente em historico/\n"
 )
+
+
+def construir_memoria(
+    vault: FerramentasVault,
+    config: Config,
+    provider: AutoEmbeddings,
+) -> tuple[IndiceVetorial, Retain, Recall, Reflect]:
+    """(Re)constrói índice e subsistema de memória para o (modelo, dim) ativo.
+
+    A tabela ``vetores`` usa chave ``(hash, modelo, dim)``, pelo que alternar
+    entre NVIDIA e local preserva os vetores já calculados de ambos os modos.
+    """
+    import sqlite3
+    from typing import cast
+    from mnemo.memoria import definir_modelo_emb
+
+    definir_modelo_emb(
+        cast(sqlite3.Connection, vault.indexador.con),
+        provider.modelo,
+        provider.dim,
+    )
+    indice = IndiceVetorial(provider.dim)
+    rows = vault.indexador.con.execute(
+        "SELECT hash, vetor FROM vetores WHERE modelo = ? AND dim = ?",
+        (provider.modelo, provider.dim),
+    ).fetchall()
+    if rows:
+        import numpy as np
+        hashes = [r[0] for r in rows]
+        vecs = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
+        indice.carregar(hashes, vecs)
+
+    retain = Retain(
+        vault.armazenamento.perms,
+        vault.armazenamento,
+        vault.indexador,
+        provider,
+        provider.modelo,
+        provider.dim,
+        trecho_tokens_alvo=config.get("trecho_tokens"),
+        chars_por_token=config.get("chars_por_token"),
+    )
+    pesos = config.get("pesos_rrf", "1.0,1.0")
+    recall = Recall(
+        vault.indexador,
+        vault.armazenamento.perms,
+        provider,
+        indice,
+        pesos_rrf=tuple(map(float, pesos.split(","))) if isinstance(pesos, str) else pesos,  # type: ignore[arg-type]
+        candidatos_por_pesquisa=config.get("candidatos"),
+        max_trechos_por_nota=config.get("max_trechos_por_nota"),
+        chars_por_token=config.get("chars_por_token"),
+    )
+    return indice, retain, recall, Reflect()
 
 
 def inicializar_embeddings(
@@ -360,6 +415,17 @@ def main() -> None:
             motivo=health_error if not llm_ok else None,
         )
         bem_vindo_mostrado = False
+        memoria_auto = config.get("memoria_auto", True)
+        retain: Optional[Retain] = None
+        recall: Optional[Recall] = None
+        reflect: Optional[Reflect] = None
+        provider: Optional[AutoEmbeddings] = None
+        indice = None
+
+        def reconstruir_memoria_se_ativa() -> None:
+            nonlocal indice, retain, recall, reflect
+            if memoria_auto and provider is not None:
+                indice, retain, recall, reflect = construir_memoria(vault, config, provider)
 
         def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
             nonlocal estado
@@ -368,6 +434,7 @@ def main() -> None:
                 motivo=motivo if not emb_online else (health_error if not llm_ok else None),
             )
             if bem_vindo_mostrado:
+                reconstruir_memoria_se_ativa()
                 ui.mostrar_estado(estado, detalhe=motivo if not emb_online else None)
 
         mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
@@ -380,13 +447,6 @@ def main() -> None:
 
         # Inicializa subsistema de memória (Retain/Recall/Reflect) antes do painel,
         # para que a bolinha reflita já o estado real do arranque.
-        memoria_auto = config.get("memoria_auto", True)
-        retain: Optional[Retain] = None
-        recall: Optional[Recall] = None
-        reflect: Optional[Reflect] = None
-        provider: Optional[AutoEmbeddings] = None
-        indice = None
-
         if memoria_auto:
             provider = inicializar_embeddings(config, ao_mudar_estado=ao_mudar_embeddings)
             motivo_final = None
@@ -401,40 +461,7 @@ def main() -> None:
                 embeddings_ok=provider.online and not offline_forcado,
                 motivo=motivo_final,
             )
-            # Usa a dimensão fixa do provider (512 em ambos os modos)
-            indice = IndiceVetorial(provider.dim)
-            # Carrega vetores existentes do índice
-            rows = vault.indexador.con.execute(
-                "SELECT hash, vetor FROM vetores WHERE modelo = ? AND dim = ?",
-                (provider.modelo, provider.dim),
-            ).fetchall()
-            if rows:
-                import numpy as np
-                hashes = [r[0] for r in rows]
-                vecs = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
-                indice.carregar(hashes, vecs)
-
-            retain = Retain(
-                vault.armazenamento.perms,
-                vault.armazenamento,
-                vault.indexador,
-                provider,
-                provider.modelo,
-                provider.dim,
-                trecho_tokens_alvo=config.get("trecho_tokens"),
-                chars_por_token=config.get("chars_por_token"),
-            )
-            recall = Recall(
-                vault.indexador,
-                vault.armazenamento.perms,
-                provider,
-                indice,
-                pesos_rrf=tuple(map(float, config.get("pesos_rrf", "1.0,1.0").split(","))) if isinstance(config.get("pesos_rrf"), str) else config.get("pesos_rrf", (1.0, 1.0)),  # type: ignore[arg-type]
-                candidatos_por_pesquisa=config.get("candidatos"),
-                max_trechos_por_nota=config.get("max_trechos_por_nota"),
-                chars_por_token=config.get("chars_por_token"),
-            )
-            reflect = Reflect()
+            indice, retain, recall, reflect = construir_memoria(vault, config, provider)
             ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
@@ -683,13 +710,15 @@ def main() -> None:
                 continue
 
             if texto == "/offline":
-                if provider is not None:
+                if provider is not None and provider.online:
                     provider.forcar_local()
+                    reconstruir_memoria_se_ativa()
                 estado = estado.com(embeddings_ok=False, motivo="modo local forçado")
                 ui.mostrar_estado(estado, detalhe="modo local forçado")
                 continue
 
             if texto == "/online":
+                modelo_antes = provider.modelo if provider is not None else None
                 emb_ok = provider.reativar() if provider is not None else False
                 llm_novo = False
                 detalhe: Optional[str] = None
@@ -699,6 +728,8 @@ def main() -> None:
                         detalhe = err_llm
                 if not emb_ok and provider is not None:
                     detalhe = detalhe or provider.motivo
+                if provider is not None and provider.modelo != modelo_antes:
+                    reconstruir_memoria_se_ativa()
                 estado = EstadoConexao(
                     llm_ok=llm_novo and not offline_forcado,
                     embeddings_ok=emb_ok and not offline_forcado,
