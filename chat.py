@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 
 from mnemo import FerramentasVault, TokenCounter, PermissaoNegada
-from mnemo.estado import EstadoConexao
+from mnemo.estado import EstadoConexao, ResumoPainel
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
@@ -97,6 +97,51 @@ INSTRUCAO_SISTEMA = (
     "- `/delete <id>` — elimina uma sessão do histórico\n"
     "- Ao sair, o histórico é gravado automaticamente em historico/\n"
 )
+
+
+def coletar_resumo_painel(
+    vault: FerramentasVault,
+    provider: Optional[AutoEmbeddings],
+    git_store: GitLikeStore,
+    memoria_ativa: bool,
+) -> ResumoPainel:
+    """Recolhe métricas locais reais para o painel de boas-vindas (sem rede)."""
+    try:
+        perms = vault.armazenamento.perms
+        pastas = [
+            str(p.relative_to(perms.notas))
+            for p in perms.raizes_permitidas()
+        ]
+        notas = sum(len(list((perms.notas / p).rglob("*.md"))) for p in pastas if (perms.notas / p).exists())
+        con = vault.indexador.con
+        trechos = int(con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0])
+        index_path = perms.raiz / ".vault" / "index.db"
+        fts_kb = int(index_path.stat().st_size // 1024) if index_path.exists() else 0
+        modelo = provider.modelo if provider is not None else ""
+        dim = provider.dim if provider is not None else 0
+        vetores = 0
+        if modelo:
+            vetores = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
+                    (modelo, dim),
+                ).fetchone()[0]
+            )
+        branch = git_store.active_branch() or "main"
+        commits = len(git_store.log(limite=1000))
+        return ResumoPainel(
+            notas=notas,
+            trechos=trechos,
+            fts_kb=fts_kb,
+            vetores=vetores,
+            vetores_modelo=f"{modelo}/{dim}" if modelo else "",
+            pastas=", ".join(f"{p}/" for p in pastas),
+            git_ativo=True,
+            git_branch=branch,
+            git_commits=commits,
+        )
+    except Exception:
+        return ResumoPainel()
 
 
 def construir_memoria(
@@ -472,9 +517,6 @@ def main() -> None:
                     motivo=health_error or "API NVIDIA indisponível",
                 )
 
-        ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado)
-        bem_vindo_mostrado = True
-
         # Inicializa GitLikeStore para versionamento temporal (sempre ativo se houver vault)
         git_store = GitLikeStore(vault.armazenamento.perms.raiz)
         # Inicializa se necessário (cria commit inicial)
@@ -485,6 +527,10 @@ def main() -> None:
         branch_manager = BranchManager(git_store)
         time_travel = TimeTravel(git_store)
         ui.console.print("[info]Git temporal ativo (versionamento, branching, time-travel)[/info]")
+
+        resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
+        ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
+        bem_vindo_mostrado = True
 
         # Título da conversa (extraído da 1.ª pergunta do utilizador)
         conversa_titulo = None

@@ -30,8 +30,22 @@ from config import Config
 from rich.table import Table
 
 if TYPE_CHECKING:
-    from mnemo.estado import EstadoConexao
+    from mnemo.estado import EstadoConexao, ResumoPainel
     from mnemo.modelo_nvidia import ClienteNVIDIA
+
+
+def _resumir_motivo(motivo: Optional[str]) -> str:
+    """Resume mensagens técnicas longas de erro numa frase curta e legível."""
+    if not motivo:
+        return "modo local ativo"
+    if "DEGRADED" in motivo or "HTTP Error 400" in motivo:
+        return "API NVIDIA degradada (HTTP 400) — modo local ativo"
+    if "Falta NVIDIA_API_KEY" in motivo:
+        return "NVIDIA_API_KEY não definida — modo local ativo"
+    if "modo local forçado" in motivo:
+        return "modo local forçado"
+    texto = motivo.split("\n", 1)[0].strip()
+    return (texto[:72] + "…") if len(texto) > 72 else texto
 
 
 class PathCompleter(Completer):
@@ -264,29 +278,99 @@ class ChatUI:
         vault: str,
         model: str,
         estado: Optional["EstadoConexao"] = None,
+        resumo: Optional["ResumoPainel"] = None,
     ) -> None:
-        from mnemo.estado import formatar_estado
+        from mnemo.estado import formatar_estado, glifo_estado
         from mnemo.mascote import construir_texto_mascote, suporta_meios_blocos
 
         self.console.print()
-        linha_estado = ""
-        if estado is not None:
+        glifo = glifo_estado(self.console)
+        linhas: List[str] = []
+
+        if estado is not None and (resumo is None or not resumo.tem_dados):
+            # Painel compacto (sem dados de vault) — preserva comportamento anterior
             linha_estado = formatar_estado(self.console, estado)
             if estado.motivo and not estado.online:
                 linha_estado += f" [muted]— modo local: {estado.motivo}[/muted]"
-            linha_estado += "\n"
+            linhas.append(linha_estado)
+            linhas.append(
+                f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]"
+            )
+            linhas.append(
+                "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
+                "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
+                "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
+                "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
+                "[prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
+                "[prompt]sair[/prompt]"
+            )
+        elif resumo is not None and resumo.tem_dados:
+            # 1. Estado agregado + motivo resumido
+            if estado is not None:
+                motivo = _resumir_motivo(estado.motivo) if not estado.online else None
+                linha = formatar_estado(self.console, estado)
+                if motivo:
+                    linha += f"   [muted]{motivo}[/muted]"
+                linhas.append(linha)
 
-        painel = Panel.fit(
-            f"{linha_estado}[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]\n"
-            "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
-            "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
-            "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
-            "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
-            "[prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
-            "[prompt]sair[/prompt]",
-            title="Bem-vindo",
-            border_style="info",
-        )
+            # 2. Estado por subsistema
+            llm_cor = "success" if (estado is not None and estado.llm_ok) else "error"
+            emb_cor = "success" if (estado is not None and estado.embeddings_ok) else "error"
+            emb_desc = "NVIDIA" if (estado is not None and estado.embeddings_ok) else "Local (512)"
+            linhas.append(
+                f"  LLM [{llm_cor}]{glifo}[/{llm_cor}]  │  "
+                f"Emb [{emb_cor}]{glifo}[/{emb_cor}] {emb_desc}  │  "
+                "Mem [info]ativa[/info]"
+            )
+            if estado is not None and not estado.online:
+                linhas.append("  [muted]Ação: /online para reconectar[/muted]")
+            linhas.append("")
+
+            # 3. Resumo do vault
+            linhas.append(f"[prompt]Mnemo[/prompt] — [info]{vault}[/info]  │  [info]{model}[/info]")
+            linhas.append(
+                f"  Notas: [info]{resumo.notas}[/info]  │  Trechos: [info]{resumo.trechos}[/info]  │  "
+                f"FTS5: [info]{resumo.fts_kb} KB[/info]"
+            )
+            vetores_desc = resumo.vetores_modelo or str(resumo.vetores)
+            linhas.append(f"  Vetores: [info]{resumo.vetores}[/info] [muted]({vetores_desc})[/muted]")
+            if resumo.pastas:
+                linhas.append(f"  Pastas: [muted]{resumo.pastas}[/muted]")
+
+            # 4. Git temporal
+            if resumo.git_ativo:
+                linhas.append(
+                    f"  Git: [info]ativo[/info] "
+                    f"([muted]{resumo.git_branch}, {resumo.git_commits} commits[/muted])"
+                )
+            linhas.append("")
+
+            # 5. Comandos agrupados
+            linhas.append("[info]Comandos[/info]")
+            linhas.append(
+                "  Vault:   [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
+                "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  [prompt]/tag[/prompt]"
+            )
+            linhas.append(
+                "  Sistema: [prompt]/status[/prompt]  [prompt]/config[/prompt]  "
+                "[prompt]/memoria[/prompt]  [prompt]/git[/prompt]  [prompt]/ajuda[/prompt]"
+            )
+            linhas.append(
+                "  Sessão:  [prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
+                "[prompt]/limpar[/prompt]  [prompt]sair[/prompt]"
+            )
+        else:
+            linhas.append(f"[prompt]Mnemo[/prompt] — vault: [info]{vault}[/info]  modelo: [info]{model}[/info]")
+            linhas.append(
+                "Comandos: [prompt]/salvar[/prompt]  [prompt]/historico[/prompt]  "
+                "[prompt]/vault[/prompt]  [prompt]/modelo[/prompt]  "
+                "[prompt]/limpar[/prompt]  [prompt]/config[/prompt]  [prompt]/ajuda[/prompt]  "
+                "[prompt]/new[/prompt]  [prompt]/delete[/prompt]  "
+                "[prompt]/online[/prompt]  [prompt]/offline[/prompt]  "
+                "[prompt]sair[/prompt]"
+            )
+
+        painel = Panel.fit("\n".join(linhas), title="Bem-vindo", border_style="info")
         if (
             self.config.get("show_mascote", True)
             and self.console.width >= 70

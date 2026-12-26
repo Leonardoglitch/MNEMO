@@ -46,6 +46,25 @@ class EstadoConexao:
         )
 
 
+@dataclass(frozen=True)
+class ResumoPainel:
+    """Dados úteis do arranque para expandir o painel de boas-vindas."""
+
+    notas: int = 0
+    trechos: int = 0
+    fts_kb: int = 0
+    vetores: int = 0
+    vetores_modelo: str = ""
+    pastas: str = ""
+    git_ativo: bool = False
+    git_branch: str = ""
+    git_commits: int = 0
+
+    @property
+    def tem_dados(self) -> bool:
+        return bool(self.pastas or self.git_ativo or self.notas or self.trechos)
+
+
 def glifo_estado(console: Console) -> str:
     """Bolinha de estado compatível com o encoding da consola.
 

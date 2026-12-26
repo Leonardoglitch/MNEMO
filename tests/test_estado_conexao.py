@@ -118,7 +118,7 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         def update_completer(self, root):
             pass
 
-        def welcome(self, vault, model, estado=None):
+        def welcome(self, vault, model, estado=None, resumo=None):
             self.saidas.append(("welcome", estado.online if estado else None, estado.motivo if estado else None))
 
         def mostrar_estado(self, estado, detalhe=None):
@@ -159,6 +159,44 @@ def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     assert Config().validate(str(tmp_path)) == []
+
+
+def test_welcome_painel_expandido_sem_dica():
+    from mnemo.estado import ResumoPainel
+
+    buf = io.StringIO()
+    ui = ChatUI(Config({"theme": "dark"}))
+    ui.console = Console(file=buf, width=120, force_terminal=False, theme=ui._build_theme())
+    resumo = ResumoPainel(
+        notas=9,
+        trechos=15,
+        fts_kb=260,
+        vetores=0,
+        vetores_modelo="local-fake-512/512",
+        pastas="projetos/, estudo/, historico/",
+        git_ativo=True,
+        git_branch="main",
+        git_commits=24,
+    )
+    ui.welcome(
+        "vault-teste",
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        estado=EstadoConexao(True, False, motivo="HTTP Error 400: DEGRADED function cannot be invoked"),
+        resumo=resumo,
+    )
+    texto = buf.getvalue()
+    # Secções 1-5 presentes
+    assert "● Offline" in texto
+    assert "API NVIDIA degradada (HTTP 400)" in texto
+    assert "LLM" in texto and "Emb" in texto
+    assert "/online para reconectar" in texto
+    assert "Notas: 9" in texto and "Trechos: 15" in texto and "FTS5: 260 KB" in texto
+    assert "Pastas:" in texto
+    assert "Git:" in texto and "24 commits" in texto
+    assert "Vault:" in texto and "Sistema:" in texto and "Sessão:" in texto
+    # Secção 6 (Dica) ausente
+    assert "Dica" not in texto
+    assert "funcionam sem a NVIDIA" not in texto
 
 
 def test_welcome_sem_estado_mantem_comportamento():
