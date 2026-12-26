@@ -27,6 +27,7 @@ from mnemo.memoria.embeddings import (
     EmbeddingProvider,
     NvidiaEmbeddings,
     FakeEmbeddings,
+    AutoEmbeddings,
     ConsultaCache,
 )
 from mnemo.memoria.vetores import IndiceVetorial
