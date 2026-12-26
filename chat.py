@@ -29,10 +29,11 @@ from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 
 from mnemo import FerramentasVault, TokenCounter, PermissaoNegada
+from mnemo.estado import EstadoConexao
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
-    NvidiaEmbeddings, FakeEmbeddings, IndiceVetorial,
+    AutoEmbeddings, IndiceVetorial,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
@@ -97,21 +98,25 @@ INSTRUCAO_SISTEMA = (
 )
 
 
-def inicializar_embeddings(config: Config, ui: ChatUI) -> Any:
-    """Cria o provider de embeddings com fallback local se a API NVIDIA falhar.
+def inicializar_embeddings(
+    config: Config,
+    ao_mudar_estado: Optional[Callable[[bool, Optional[str]], None]] = None,
+) -> AutoEmbeddings:
+    """Cria o provider adaptativo de embeddings (NVIDIA ↔ local).
 
     A NVIDIA pode devolver HTTP 400 ``DEGRADED function cannot be invoked``
-    temporariamente; nesse caso usa ``FakeEmbeddings`` (determinísticos, locais)
-    para que o vault, o histórico e a memória continuem operacionais offline.
+    temporariamente; nesse caso usa ``FakeEmbeddings`` locais e mantém a
+    capacidade de voltar a online assim que o serviço recuperar.
     """
     embed_model = config.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
-    try:
-        provider = NvidiaEmbeddings(modelo=embed_model)
-        _ = provider.dim  # força descoberta da dimensão junto à API
-        return provider
-    except ErroModeloNVIDIA as exc:
-        ui.console.print(f"[warning]Embeddings NVIDIA indisponíveis ({exc}); a usar modo local (semântica aproximada).[/warning]")
-        return FakeEmbeddings(dim=int(config.get("dim_embeddings", 512)))
+    provider = AutoEmbeddings(
+        modelo=embed_model,
+        dim=int(config.get("dim_embeddings", 512)),
+        ao_mudar_estado=ao_mudar_estado,
+    )
+    if config.get("offline_forcado", False):
+        provider.forcar_local()
+    return provider
 
 
 def carregar_env(caminho: str = ".env") -> None:
@@ -265,6 +270,7 @@ def main() -> None:
     parser.add_argument("--theme", default=None, choices=["auto", "dark", "light"], help="Tema de cores")
     parser.add_argument("--save-config", action="store_true", help="Gravar vault/modelo/theme como padrão")
     parser.add_argument("--no-mascote", action="store_true", help="Ocultar mascote no painel de boas-vindas")
+    parser.add_argument("--offline", action="store_true", help="Arrancar em modo local (sem contactar a NVIDIA)")
     args = parser.parse_args()
 
     carregar_env()
@@ -279,6 +285,8 @@ def main() -> None:
         config.set("theme", args.theme)
     if args.no_mascote:
         config.set("show_mascote", False)
+    if args.offline:
+        config.set("offline_forcado", True)
     if args.save_config:
         config.save()
 
@@ -298,13 +306,16 @@ def main() -> None:
 
     # Health check rápido
     # Só passa modelo se foi explicitamente fornecido via --modelo; caso contrário,
-    # ClienteNVIDIA lê NVIDIA_MODEL do .env (que usa o default do config se não definido)
+    # ClienteNVIDIA lê NVIDIA_MODEL do .env (que usa o default do config se não definido).
+    # Sem chave ou sem API, o chat continua em modo local (● Offline) em vez de sair.
     modelo_cli = args.modelo
+    cliente: Optional[ClienteNVIDIA] = None
+    llm_ok = False
+    health_error: Optional[str] = None
     try:
         cliente = ClienteNVIDIA(modelo=modelo_cli) if modelo_cli else ClienteNVIDIA()
     except ErroModeloNVIDIA as e:
-        print(f"Erro ao inicializar modelo: {e}", file=sys.stderr)
-        sys.exit(1)
+        health_error = str(e)
 
     # Flag para controlo de saída (Ctrl+C duplo força saída)
     shutdown_requested = False
@@ -328,26 +339,36 @@ def main() -> None:
         # atualiza completer com pastas permitidas (path completion)
         ui.update_completer(vault_path)
 
-        # Health check rápido com retry (3 tentativas, 1s intervalo)
-        health_ok = False
-        health_error: Optional[str] = None
-        for _ in range(3):
-            try:
-                ok, err = cliente.health_check()
-                if ok:
-                    health_ok = True
-                    break
-                health_error = err
-            except Exception as e:
-                health_error = str(e)
-            time.sleep(1)
-        
-        if not health_ok:
-            msg = "Health check falhou — API indisponível."
-            if health_error:
-                msg += f" Detalhe: {health_error}"
-            ui.print_error(msg)
-            sys.exit(1)
+        # Health check rápido com retry (3 tentativas curtas) — nunca impede o arranque
+        offline_forcado = bool(config.get("offline_forcado", False))
+        if cliente is not None and not offline_forcado:
+            for _ in range(3):
+                try:
+                    llm_ok, health_error = cliente.health_check()
+                    if llm_ok:
+                        break
+                except Exception as e:
+                    health_error = str(e)
+                time.sleep(0.3)
+        elif offline_forcado:
+            health_error = "modo local forçado"
+
+        nome_modelo = cliente.modelo if cliente is not None else "(local)"
+        estado = EstadoConexao(
+            llm_ok=llm_ok,
+            embeddings_ok=False,
+            motivo=health_error if not llm_ok else None,
+        )
+        bem_vindo_mostrado = False
+
+        def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
+            nonlocal estado
+            estado = estado.com(
+                embeddings_ok=emb_online,
+                motivo=motivo if not emb_online else (health_error if not llm_ok else None),
+            )
+            if bem_vindo_mostrado:
+                ui.mostrar_estado(estado, detalhe=motivo if not emb_online else None)
 
         mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
         # Mapa índice -> caminho dos últimos rascunhos criados (/memorizar, /refletir),
@@ -356,20 +377,31 @@ def main() -> None:
 
         # Contador de tokens (reset a cada conversa)
         token_counter = TokenCounter()
-        
-        ui.welcome(vault.armazenamento.perms.raiz.name, cliente.modelo)
 
-        # Inicializa subsistema de memória (Retain/Recall/Reflect)
+        # Inicializa subsistema de memória (Retain/Recall/Reflect) antes do painel,
+        # para que a bolinha reflita já o estado real do arranque.
         memoria_auto = config.get("memoria_auto", True)
         retain: Optional[Retain] = None
         recall: Optional[Recall] = None
         reflect: Optional[Reflect] = None
-        provider = None
+        provider: Optional[AutoEmbeddings] = None
         indice = None
 
         if memoria_auto:
-            provider = inicializar_embeddings(config, ui)
-            # Usa a dimensão real do provider (detectada via API ou fallback local)
+            provider = inicializar_embeddings(config, ao_mudar_estado=ao_mudar_embeddings)
+            motivo_final = None
+            if offline_forcado:
+                motivo_final = "modo local forçado"
+            elif not llm_ok:
+                motivo_final = health_error or "API NVIDIA indisponível"
+            elif not provider.online:
+                motivo_final = provider.motivo
+            estado = EstadoConexao(
+                llm_ok=llm_ok,
+                embeddings_ok=provider.online and not offline_forcado,
+                motivo=motivo_final,
+            )
+            # Usa a dimensão fixa do provider (512 em ambos os modos)
             indice = IndiceVetorial(provider.dim)
             # Carrega vetores existentes do índice
             rows = vault.indexador.con.execute(
@@ -406,6 +438,15 @@ def main() -> None:
             ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
+            if not llm_ok:
+                estado = EstadoConexao(
+                    llm_ok=False,
+                    embeddings_ok=False,
+                    motivo=health_error or "API NVIDIA indisponível",
+                )
+
+        ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado)
+        bem_vindo_mostrado = True
 
         # Inicializa GitLikeStore para versionamento temporal (sempre ativo se houver vault)
         git_store = GitLikeStore(vault.armazenamento.perms.raiz)
@@ -427,7 +468,7 @@ def main() -> None:
             if shutdown_requested:
                 if ui.confirm("\nSair e gravar histórico?"):
                     ui.console.print("\n[Saindo... a gravar histórico]")
-                    _salvar_historico(mensagens, vault_path, cliente.modelo, conversa_titulo)
+                    _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
                     break
                 else:
                     ui.console.print("[info]Continuando...[/info]")
@@ -462,11 +503,11 @@ def main() -> None:
             low = texto.lower()
             if low in {"sair", "exit", "quit"}:
                 ui.console.print("[Saindo... a gravar histórico]")
-                _salvar_historico(mensagens, vault_path, cliente.modelo, conversa_titulo)
+                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
                 break
 
             if texto == "/salvar":
-                _salvar_historico(mensagens, vault_path, cliente.modelo, conversa_titulo)
+                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
                 ui.console.print("[success]Conversa gravada em historico/[/success]\n")
                 continue
 
@@ -638,7 +679,32 @@ def main() -> None:
                 continue
 
             if texto == "/status":
-                ui.show_status(vault_path, cliente, config)
+                ui.show_status(vault_path, cliente, config, estado=estado)
+                continue
+
+            if texto == "/offline":
+                if provider is not None:
+                    provider.forcar_local()
+                estado = estado.com(embeddings_ok=False, motivo="modo local forçado")
+                ui.mostrar_estado(estado, detalhe="modo local forçado")
+                continue
+
+            if texto == "/online":
+                emb_ok = provider.reativar() if provider is not None else False
+                llm_novo = False
+                detalhe: Optional[str] = None
+                if not offline_forcado and cliente is not None:
+                    llm_novo, err_llm = cliente.health_check()
+                    if not llm_novo:
+                        detalhe = err_llm
+                if not emb_ok and provider is not None:
+                    detalhe = detalhe or provider.motivo
+                estado = EstadoConexao(
+                    llm_ok=llm_novo and not offline_forcado,
+                    embeddings_ok=emb_ok and not offline_forcado,
+                    motivo=None if (llm_novo and emb_ok and not offline_forcado) else (detalhe or "modo local forçado"),
+                )
+                ui.mostrar_estado(estado, detalhe=estado.motivo)
                 continue
 
             if texto == "/ajuda":
@@ -656,6 +722,7 @@ def main() -> None:
                     "  /vault                        # Mostra vault atual\n"
                     "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
                     "  /status                       # Estado completo do sistema\n"
+                    "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
                     "  /config                       # Mostra config\n"
                     "  /config theme dark            # Tema escuro\n"
                     "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
@@ -694,6 +761,7 @@ def main() -> None:
                 novo = texto.split(" ", 1)[1].strip()
                 try:
                     cliente = ClienteNVIDIA(modelo=novo)
+                    nome_modelo = novo
                     ui.console.print(f"[success]Modelo alterado para:[/success] [info]{novo}[/info]\n")
                 except ErroModeloNVIDIA as e:
                     ui.print_error(f"Erro ao trocar modelo: {e}")
@@ -739,6 +807,15 @@ def main() -> None:
                         ui.console.print("[success]Contador de tokens desativado.[/success]")
                     else:
                         ui.print_error("Uso: /config tokens on|off")
+                elif parts[1] == "offline" and len(parts) == 3:
+                    if parts[2].lower() in ("on", "true", "1", "yes"):
+                        ui.set_config("offline_forcado", "true")
+                        ui.console.print("[success]Modo offline forçado ativado (aplica-se ao próximo arranque).[/success]")
+                    elif parts[2].lower() in ("off", "false", "0", "no"):
+                        ui.set_config("offline_forcado", "false")
+                        ui.console.print("[success]Modo offline forçado desativado (aplica-se ao próximo arranque).[/success]")
+                    else:
+                        ui.print_error("Uso: /config offline on|off")
                 elif parts[1] == "mascote" and len(parts) == 3:
                     if parts[2].lower() in ("on", "true", "1", "yes"):
                         ui.set_config("show_mascote", "true")
@@ -753,7 +830,7 @@ def main() -> None:
                     ui.config.save()
                     ui.console.print("[success]Config resetado para padrões.[/success]")
                 else:
-                    ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config mascote on|off  |  /config reset")
+                    ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config mascote on|off  |  /config offline on|off  |  /config reset")
                 continue
 
             if texto.startswith("/memoria"):
@@ -1007,7 +1084,6 @@ def main() -> None:
                         ui.console.print(f"[error]Estratégia inválida: {strategy}[/error]")
                         ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
                         continue
-                    from mnemo.temporal import BranchManager
                     resultado_merge = BranchManager(git_store).merge(branch, git_store.active_branch() or "main", strategy_enum)
                     if not resultado_merge.sucesso:
                         ui.console.print(f"[error]Merge falhou: {resultado_merge.mensagem}[/error]")
@@ -1023,7 +1099,6 @@ def main() -> None:
                         ui.console.print("[warning]Uso:[/warning] /git rebase <onto>")
                         continue
                     onto = parts[2]
-                    from mnemo.temporal import BranchManager
                     branch_atual = git_store.active_branch()
                     if not branch_atual or not BranchManager(git_store).rebase(branch_atual, onto):
                         ui.console.print("[error]Rebase falhou (branch inválida ou conflitos)[/error]")
@@ -1523,6 +1598,7 @@ def main() -> None:
                     "  /vault                        # Mostra vault atual\n"
                     "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
                     "  /status                       # Estado completo do sistema\n"
+                    "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
                     "  /config                       # Mostra config\n"
                     "  /config theme dark            # Tema escuro\n"
                     "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
@@ -1586,6 +1662,10 @@ def main() -> None:
                 primeira_msg = False
             
             try:
+                if cliente is None:
+                    ui.print_error("API NVIDIA indisponível; use /online para tentar reconectar ou trabalhe com os comandos do vault.")
+                    mensagens.pop()
+                    continue
                 with ui.thinking():
                     resposta_texto, usage = executar_ciclo_ferramentas(
                         cliente, vault, mensagens,
@@ -1626,7 +1706,8 @@ def main() -> None:
                 # O loop principal vai tratar na próxima iteração
                 continue
             except ErroModeloNVIDIA as e:
-                ui.print_error(str(e))
+                estado = estado.com(llm_ok=False, motivo=str(e))
+                ui.mostrar_estado(estado, detalhe=str(e))
                 mensagens.pop()
                 continue
 

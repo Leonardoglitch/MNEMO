@@ -210,7 +210,7 @@ class ChatUI:
             "/new", "/delete", "/historico limpar",
             "/tag", "/tags", "/memoria", "/git", "/agente",
             "/memorizar", "/confirmar", "/rejeitar", "/refletir", "/timeline",
-            "sair", "exit", "quit"
+            "/online", "/offline", "sair", "exit", "quit"
         ]
         self._base_commands = base_commands
 
@@ -349,8 +349,15 @@ class ChatUI:
             return default
         return resposta in ("s", "sim", "y", "yes")
 
-    def show_status(self, vault_root: str, cliente: "ClienteNVIDIA", config: Config) -> None:
+    def show_status(
+        self,
+        vault_root: str,
+        cliente: Optional["ClienteNVIDIA"],
+        config: Config,
+        estado: Optional["EstadoConexao"] = None,
+    ) -> None:
         """Mostra painel com estado completo do sistema."""
+        from mnemo.estado import formatar_estado
         from mnemo.permissoes import Permissoes
 
         perms = Permissoes(vault_root)
@@ -373,8 +380,10 @@ class ChatUI:
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Key", style="info")
         table.add_column("Value")
+        if estado is not None:
+            table.add_row("Estado", formatar_estado(self.console, estado))
         table.add_row("Vault", f"{perms.raiz.name} ({vault_root})")
-        table.add_row("Modelo", cliente.modelo)
+        table.add_row("Modelo", cliente.modelo if cliente is not None else "(local)")
         table.add_row("Tema", config.get("theme", "auto"))
         table.add_row("", "")
         table.add_row("Pastas permitidas:", "")

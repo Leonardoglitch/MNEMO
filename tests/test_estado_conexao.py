@@ -68,6 +68,99 @@ def test_welcome_cp1252_sem_erro():
     assert "▀" not in buf.getvalue()
 
 
+def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
+    import sys
+    from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    vault = tmp_path / "vault"
+    (vault / "notas" / "projetos").mkdir(parents=True)
+    (vault / ".vault").mkdir()
+    (vault / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "API DEGRADED"))
+    monkeypatch.setattr(
+        NvidiaEmbeddings,
+        "embed",
+        lambda self, textos, input_type="passage", dimensions=None: (_ for _ in ()).throw(
+            ErroModeloNVIDIA("DEGRADED")
+        ),
+    )
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    monkeypatch.setattr(sys, "argv", ["chat.py", "--vault", str(vault), "--theme", "dark", "--no-mascote"])
+
+    # Simula PromptSession (sem TTY) e interação mínima: /status, /offline, /online, sair
+    class SessionFalsa:
+        def __init__(self, respostas):
+            self.respostas = list(respostas)
+            self.ordem = []
+
+        def prompt(self, texto=""):
+            self.ordem.append(texto)
+            return self.respostas.pop(0)
+
+    class UIStub:
+        def __init__(self):
+            self.console = Console(file=io.StringIO(), width=100, force_terminal=False)
+            self.saidas = []
+            self.respostas = ["/status", "/offline", "/online", "sair"]
+            self.ordem = []
+            self._session = SessionFalsa(self.respostas)
+            self.ordem = self._session.ordem
+
+        @property
+        def session(self):
+            return self._session
+
+        def update_completer(self, root):
+            pass
+
+        def welcome(self, vault, model, estado=None):
+            self.saidas.append(("welcome", estado.online if estado else None, estado.motivo if estado else None))
+
+        def mostrar_estado(self, estado, detalhe=None):
+            self.saidas.append(("estado", estado.online, detalhe))
+
+        def show_status(self, *args, **kwargs):
+            self.saidas.append(("status", kwargs.get("estado").online))
+
+        def prompt(self, texto="Tu: "):
+            return self._session.prompt(texto)
+
+        def confirm(self, *args, **kwargs):
+            return True
+
+    import chat
+    ui_stub = UIStub()
+    monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
+    monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark"})))
+    monkeypatch.setattr(chat, "_salvar_historico", lambda *a, **k: None)
+
+    chat.main()  # não deve levantar SystemExit
+
+    assert ui_stub.saidas[0][0] == "welcome"
+    assert ui_stub.saidas[0][1] is False
+    assert any(s[0] == "status" and s[1] is False for s in ui_stub.saidas)
+    assert any(s[0] == "estado" and s[1] is False for s in ui_stub.saidas)
+
+
+def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
+    from config import Config
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    (tmp_path / "notas" / "projetos").mkdir(parents=True)
+    (tmp_path / ".vault").mkdir()
+    (tmp_path / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+    assert Config().validate(str(tmp_path)) == []
+
+
 def test_welcome_sem_estado_mantem_comportamento():
     buf = io.StringIO()
     ui = ChatUI(Config({"theme": "dark"}))

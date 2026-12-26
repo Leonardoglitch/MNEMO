@@ -64,8 +64,12 @@ cp .env.example .env
 
 A configuração persistente fica em `~/.mnemo/config.json` (criado automaticamente).
 Pode definir vault/modelo/tema padrão via CLI e gravar com `--save-config`.
-O mascote pixel art acompanha o painel de boas-vindas; para o ocultar use `--no-mascote`
-ou `/config mascote off` (reativa com `/config mascote on`).
+O mascote pixel art acompanha o painel de boas-vindas, juntamente com o indicador de estado:
+`● Online` (verde) quando o LLM e os embeddings da NVIDIA respondem, ou `● Offline` (vermelho)
+em modo local, com fallback automático para embeddings locais se a API degradar.
+Para o ocultar use `--no-mascote` ou `/config mascote off` (reativa com `/config mascote on`).
+Use `/status` para ver o estado detalhado, `/online` e `/offline` para alternar,
+ou `--offline` / `/config offline on` para arrancar sempre em modo local.
 
 ## Início rápido da API
 

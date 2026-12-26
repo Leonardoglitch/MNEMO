@@ -23,6 +23,7 @@ DEFAULTS: Dict[str, Any] = {
     ],
     "show_tokens": True,                 # mostrar contador de tokens
     "show_mascote": True,                # mostrar mascote no painel de boas-vindas
+    "offline_forcado": False,            # forçar modo local sem contactar a NVIDIA
     # Memória (Retain/Recall/Reflect)
     "NVIDIA_EMBED_MODEL": "nvidia/nemotron-3.5-embed-1b",
     "dim_embeddings": 512,
@@ -82,9 +83,8 @@ class Config:
         """Valida configuração e retorna lista de erros (vazia se OK)."""
         errors: List[str] = []
 
-        # API key
-        if not os.environ.get("NVIDIA_API_KEY"):
-            errors.append("NVIDIA_API_KEY não definida no .env ou variáveis de ambiente")
+        # API key não é obrigatória: sem ela o MNEMO arranca em modo offline local
+        # (indicado pela bolinha ● Offline no painel de boas-vindas).
 
         # Vault
         vault_path = Path(vault_root or self.get("vault_default", ""))

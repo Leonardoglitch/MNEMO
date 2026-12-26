@@ -113,6 +113,7 @@ __all__ = [
     "EmbeddingProvider",
     "NvidiaEmbeddings",
     "FakeEmbeddings",
+    "AutoEmbeddings",
     "ConsultaCache",
     # vetores
     "IndiceVetorial",
