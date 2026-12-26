@@ -488,6 +488,26 @@ def main() -> None:
                 )
             )
 
+        def reavaliar_estado_apos_turno() -> None:
+            """Após uma resposta OK do LLM, reavalia o estado e tenta reconectar embeddings."""
+            nonlocal estado, llm_ok, health_error
+            estado_anterior = estado
+            llm_ok = True
+            health_error = None
+            emb_ok = estado.embeddings_ok
+            if provider is not None and not offline_forcado and not emb_ok:
+                emb_ok = provider.reativar()
+                if emb_ok:
+                    reconstruir_memoria_se_ativa()
+            estado = EstadoConexao(
+                llm_ok=True,
+                embeddings_ok=emb_ok and not offline_forcado,
+                motivo=None if (emb_ok and not offline_forcado) else (provider.motivo if provider is not None else None),
+            )
+            if estado.online != estado_anterior.online:
+                ui.mostrar_estado(estado)
+            atualizar_barra_estado()
+
         def reconstruir_memoria_se_ativa() -> None:
             nonlocal indice, retain, recall, reflect
             if memoria_auto and provider is not None:
@@ -1794,10 +1814,13 @@ def main() -> None:
                     mensagens.pop()
                     continue
                 ui.print_response(resposta_texto)
+                # O LLM respondeu -> reavalia estado (e tenta reconectar embeddings)
+                reavaliar_estado_apos_turno()
                 # Atualiza a barra inferior com os tokens reais do turno
                 if config.get("show_tokens"):
                     metrica = _replace(
                         metrica,
+                        estado=estado,
                         tokens_turno=token_counter.turn_total,
                         tokens_sessao=token_counter.session_total,
                         segundos=time.monotonic() - t0,

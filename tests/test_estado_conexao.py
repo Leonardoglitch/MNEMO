@@ -133,6 +133,19 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         def atualizar_barra(self, texto):
             self.barra = texto
 
+        def thinking(self, detalhe=None):
+            from contextlib import nullcontext
+            return nullcontext()
+
+        def print_response(self, texto):
+            self.saidas.append(("resposta", texto))
+
+        def print_token_usage(self, *args, **kwargs):
+            pass
+
+        def print_error(self, msg):
+            self.saidas.append(("erro", msg))
+
         def confirm(self, *args, **kwargs):
             return True
 
@@ -149,6 +162,100 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
     assert ui_stub.saidas[0][1] is False
     assert any(s[0] == "status" and s[1] is False for s in ui_stub.saidas)
     assert any(s[0] == "estado" and s[1] is False for s in ui_stub.saidas)
+
+
+def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
+    """Arranque offline (health check falha), mas 1.ª resposta OK -> ● Online."""
+    import sys
+    from contextlib import nullcontext
+    from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    vault = tmp_path / "vault"
+    (vault / "notas" / "projetos").mkdir(parents=True)
+    (vault / ".vault").mkdir()
+    (vault / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+
+    # health_check falha no arranque, mas conversar() funciona
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "HTTP 400 DEGRADED"))
+    monkeypatch.setattr(
+        ClienteNVIDIA,
+        "conversar",
+        lambda self, mensagens, ferramentas=None, stream=False: (
+            {"role": "assistant", "content": "Olá!"},
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        ),
+    )
+    # embeddings recuperam após a 1.ª pergunta
+    import numpy as np
+    monkeypatch.setattr(
+        NvidiaEmbeddings,
+        "embed",
+        lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048),
+    )
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    monkeypatch.setattr(sys, "argv", ["chat.py", "--vault", str(vault), "--theme", "dark", "--no-mascote"])
+
+    class SessionFalsa:
+        def __init__(self, respostas):
+            self.respostas = list(respostas)
+
+        def prompt(self, texto=""):
+            return self.respostas.pop(0)
+
+    class UIStub:
+        def __init__(self):
+            self.console = Console(file=io.StringIO(), width=100, force_terminal=False)
+            self.saidas = []
+            self._session = SessionFalsa(["ola", "sair"])
+
+        @property
+        def session(self):
+            return self._session
+
+        def update_completer(self, root):
+            pass
+
+        def welcome(self, vault, model, estado=None, resumo=None):
+            self.saidas.append(("welcome", estado.online if estado else None))
+
+        def mostrar_estado(self, estado, detalhe=None):
+            self.saidas.append(("estado", estado.online))
+
+        def show_status(self, *args, **kwargs):
+            pass
+
+        def prompt(self, texto=None):
+            return self._session.prompt(texto or "")
+
+        def atualizar_barra(self, texto):
+            self.barra = texto
+
+        def thinking(self, detalhe=None):
+            return nullcontext()
+
+        def print_response(self, texto):
+            self.saidas.append(("resposta", texto))
+
+        def confirm(self, *args, **kwargs):
+            return True
+
+    import chat
+    ui_stub = UIStub()
+    monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
+    monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark"})))
+    monkeypatch.setattr(chat, "_salvar_historico", lambda *a, **k: None)
+
+    chat.main()
+
+    assert ui_stub.saidas[0] == ("welcome", False)
+    assert ("estado", True) in ui_stub.saidas
+    assert ("resposta", "Olá!") in ui_stub.saidas
+    assert "● Online" in ui_stub.barra
 
 
 def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
