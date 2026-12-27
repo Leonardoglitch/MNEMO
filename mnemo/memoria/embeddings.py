@@ -44,6 +44,7 @@ class NvidiaEmbeddings:
         max_retries: int = 3,
         base_delay: float = 2.0,
         dimensions: Optional[int] = None,
+        ao_repetir: Optional[Callable[[int, int, float], None]] = None,
     ) -> None:
         self.chave_api = chave_api or os.environ.get("NVIDIA_API_KEY")
         if not self.chave_api:
@@ -54,6 +55,7 @@ class NvidiaEmbeddings:
         self.max_retries = max_retries
         self.base_delay = base_delay
         self.dimensions_padrao = dimensions
+        self.ao_repetir = ao_repetir
         self._dim_cache: Optional[int] = None
 
     def _pedido(self, textos: List[str], input_type: str, dimensions: Optional[int]) -> dict[str, Any]:
@@ -121,7 +123,15 @@ class NvidiaEmbeddings:
                     if not self._deve_tentar_novamente(e):
                         raise ErroModeloNVIDIA(f"Erro embeddings não recuperável: {e}") from e
                     if attempt < self.max_retries - 1:
-                        time.sleep(self.base_delay * (2 ** attempt))
+                        delay = self.base_delay * (2 ** attempt)
+                        if self.ao_repetir is not None:
+                            self.ao_repetir(attempt + 1, self.max_retries, delay)
+                        fim = time.monotonic() + delay
+                        while True:
+                            restante = fim - time.monotonic()
+                            if restante <= 0:
+                                break
+                            time.sleep(min(0.2, restante))
                         continue
                     raise ErroModeloNVIDIA(f"Falha embeddings após {self.max_retries} tentativas") from e
 
@@ -238,6 +248,7 @@ class AutoEmbeddings:
         return NvidiaEmbeddings(
             chave_api=self._chave_api,
             modelo=self._modelo_nvidia,
+            timeout=30,
         )
 
     def tentar_reconexao(self) -> bool:

@@ -426,7 +426,12 @@ def main() -> None:
     llm_ok = False
     health_error: Optional[str] = None
     try:
-        cliente = ClienteNVIDIA(modelo=modelo_cli) if modelo_cli else ClienteNVIDIA()
+        timeout_pedido = int(config.get("timeout_pedido_s", 60))
+        cliente = (
+            ClienteNVIDIA(modelo=modelo_cli, timeout=timeout_pedido)
+            if modelo_cli
+            else ClienteNVIDIA(timeout=timeout_pedido)
+        )
     except ErroModeloNVIDIA as e:
         health_error = str(e)
 
@@ -1795,7 +1800,13 @@ def main() -> None:
                     metrica = _replace(metrica, ferramentas=metrica.ferramentas + (nome_tool,))
                     ui.atualizar_barra(formatar_barra_turno(metrica))
 
-                with ui.thinking(detalhe=formatar_barra_turno(metrica)):
+                with ui.thinking(
+                    detalhe=formatar_barra_turno(metrica),
+                    ao_repetir=lambda n, m, e: None,
+                ) as cb_repetir:
+                    cliente.ao_repetir = cb_repetir
+                    if provider is not None and provider._nvidia is not None:
+                        provider._nvidia.ao_repetir = cb_repetir
                     resposta_texto, usage = executar_ciclo_ferramentas(
                         cliente, vault, mensagens,
                         shutdown_check=lambda: shutdown_requested,
@@ -1834,7 +1845,9 @@ def main() -> None:
 
 
             except KeyboardInterrupt:
-                # Ctrl+C durante tool calling
+                # Ctrl+C durante backoff ou tool calling: cancela o turno
+                if mensagens and mensagens[-1].get("role") == "user":
+                    mensagens.pop()
                 if shutdown_requested:
                     ui.console.print("\n[error]Saída forçada — histórico NÃO gravado[/error]")
                     sys.exit(1)

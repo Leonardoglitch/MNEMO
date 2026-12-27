@@ -48,8 +48,8 @@ class UIStub:
     def atualizar_barra(self, texto):
         self.barra = texto
 
-    def thinking(self, detalhe=None):
-        return nullcontext()
+    def thinking(self, detalhe=None, ao_repetir=None):
+        return nullcontext(None)
 
     def print_response(self, texto):
         pass

@@ -153,7 +153,7 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         def atualizar_barra(self, texto):
             self.barra = texto
 
-        def thinking(self, detalhe=None):
+        def thinking(self, detalhe=None, ao_repetir=None):
             from contextlib import nullcontext
             return nullcontext()
 
@@ -254,7 +254,7 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
         def atualizar_barra(self, texto):
             self.barra = texto
 
-        def thinking(self, detalhe=None):
+        def thinking(self, detalhe=None, ao_repetir=None):
             return nullcontext()
 
         def print_response(self, texto):
@@ -356,7 +356,7 @@ def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):
         def atualizar_barra(self, texto):
             self.barra = texto
 
-        def thinking(self, detalhe=None):
+        def thinking(self, detalhe=None, ao_repetir=None):
             return nullcontext()
 
         def print_response(self, texto):

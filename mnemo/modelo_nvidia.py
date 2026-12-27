@@ -12,7 +12,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Tuple, Union, cast
 
 URL_BASE = "https://integrate.api.nvidia.com/v1/chat/completions"
 MODELO_PADRAO = "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -48,6 +48,7 @@ class ClienteNVIDIA:
         fallback_models: Optional[List[str]] = None,
         max_retries: int = 3,
         base_delay: float = 2.0,
+        ao_repetir: Optional[Callable[[int, int, float], None]] = None,
     ) -> None:
         self.chave_api = chave_api or os.environ.get("NVIDIA_API_KEY")
         if not self.chave_api:
@@ -63,6 +64,7 @@ class ClienteNVIDIA:
         ]
         self.max_retries = max_retries
         self.base_delay = base_delay
+        self.ao_repetir = ao_repetir
 
     def _construir_pedido(self, corpo: Dict[str, Any]) -> urllib.request.Request:
         """Constrói o objeto Request para a API."""
@@ -126,7 +128,15 @@ class ClienteNVIDIA:
 
     def _delay_com_backoff(self, attempt: int) -> None:
         delay = self.base_delay * (2 ** attempt)
-        time.sleep(delay)
+        if self.ao_repetir is not None:
+            self.ao_repetir(attempt + 1, self.max_retries, delay)
+        # Fatias curtas para Ctrl+C cancelar imediatamente
+        fim = time.monotonic() + delay
+        while True:
+            restante = fim - time.monotonic()
+            if restante <= 0:
+                break
+            time.sleep(min(0.2, restante))
 
     def conversar(
         self,
@@ -185,8 +195,7 @@ class ClienteNVIDIA:
                         raise ErroModeloNVIDIA(f"Erro não recuperável: {e}") from e
                     # Se não é a última tentativa, espera e tenta novamente
                     if attempt < self.max_retries - 1:
-                        delay = self.base_delay * (2 ** attempt)
-                        time.sleep(delay)
+                        self._delay_com_backoff(attempt)
                         continue
                     # Se esgotou tentativas para este modelo, tenta próximo modelo
                     break
