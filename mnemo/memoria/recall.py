@@ -224,6 +224,13 @@ class Recall:
             try:
                 vecs = self.provider.embed([consulta], input_type="query")
                 vetor_consulta = vecs[0]
+                if vetor_consulta.shape[0] != self.indice_vetorial.dim:
+                    import logging
+                    logging.warning(
+                        "Dimensão da consulta (%d) != índice (%d): pesquisa só por texto",
+                        vetor_consulta.shape[0], self.indice_vetorial.dim,
+                    )
+                    return []
                 self._cache_consulta.set(cache_key, vetor_consulta)
             except Exception as e:
                 # Degradação graciosa: loga e retorna vazio para fallback lexical

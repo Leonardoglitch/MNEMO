@@ -92,6 +92,18 @@ class Retain:
                 (self.modelo_emb, self.dim_emb),
             ).fetchall()
 
+            esperado = self.dim_emb * 4
+            corruptos = [r[0] for r in rows if len(r[1]) != esperado]
+            if corruptos:
+                import logging
+                logging.warning("Ignorados %d vetores com dimensão corrompida (esperado %d bytes)", len(corruptos), esperado)
+                self.indexador.con.execute(
+                    "DELETE FROM vetores WHERE modelo = ? AND dim = ? AND length(vetor) != ?",
+                    (self.modelo_emb, self.dim_emb, esperado),
+                )
+                self.indexador.con.commit()
+                rows = [(h, b) for h, b in rows if len(b) == esperado]
+
             if rows:
                 hashes = [r[0] for r in rows]
                 # Reconstitui matriz a partir dos blobs
@@ -173,6 +185,13 @@ class Retain:
         textos_emb = [t.prefixo_embedding(titulo_nota) for _, t in trechos_com_hash]
 
         vecs = self.provider.embed(textos_emb, input_type="passage")
+        if vecs.shape[1] != self.dim_emb:
+            import logging
+            logging.warning(
+                "Embeddings locais/%d incompatíveis com índice/%d: nada gravado",
+                vecs.shape[1], self.dim_emb,
+            )
+            return
         # vecs já vem normalizado
 
         for (hash_t, _), vec in zip(trechos_com_hash, vecs):
