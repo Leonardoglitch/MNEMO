@@ -24,7 +24,6 @@ class MetricaTurno:
     tokens_sessao: int = 0
     segundos: float = 0.0
     em_curso: bool = False
-    orcamento_tokens: int = 2000
 
 
 def abreviar_modelo(modelo: str) -> str:
@@ -49,20 +48,12 @@ def bolinha(encoding: str = "utf-8") -> str:
 
 
 def suporta_barras(encoding: str) -> bool:
-    """Indica se o encoding suporta os blocos ▓/░ e o traço ─."""
+    """Indica se o encoding suporta os símbolos ─/✦/●."""
     try:
-        "▓░─".encode(encoding or "utf-8")
+        "─✦●".encode(encoding or "utf-8")
     except (UnicodeEncodeError, LookupError):
         return False
     return True
-
-
-def barra_orcamento(tokens: int, orcamento: int, encoding: str = "utf-8") -> str:
-    """Barra de progresso de 6 células para o orçamento de tokens do turno."""
-    cheio, vazio = ("▓", "░") if suporta_barras(encoding) else ("#", ".")
-    fracao = min(1.0, max(0.0, tokens / orcamento)) if orcamento > 0 else 0.0
-    n = round(fracao * 6)
-    return cheio * n + vazio * (6 - n)
 
 
 def separador_linha(largura: int, encoding: str = "utf-8") -> str:

@@ -623,7 +623,6 @@ def main() -> None:
                 modelo=nome_modelo,
                 estado=estado,
                 em_curso=True,
-                orcamento_tokens=int(config.get("budget_tokens", 2000)),
             )
             contexto_memoria = None
             if memoria_auto and recall and reflect:

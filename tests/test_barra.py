@@ -3,7 +3,6 @@
 from mnemo.barra import (
     MetricaTurno,
     abreviar_modelo,
-    barra_orcamento,
     formatar_barra_inicial,
     formatar_barra_turno,
     formatar_boas_vindas,
@@ -36,16 +35,13 @@ def test_abreviar_modelo_e_tokens():
 
 
 def test_fallback_cp1252():
-    assert barra_orcamento(1400, 2000, "cp1252") == "####.."
     assert separador_linha(5, "cp1252") == "-----"
     assert len(formatar_boas_vindas("vault-teste", RESUMO, OFFLINE, "cp1252")) == 2
     assert "* " in formatar_barra_turno(MetricaTurno(MODELO, em_curso=True), "cp1252")
+    assert "• " in formatar_barra_inicial(OFFLINE, RESUMO, MODELO, vault="vault-teste", encoding="cp1252")
 
 
-def test_barra_orcamento_e_separador():
-    assert barra_orcamento(0, 2000) == "░░░░░░"
-    assert barra_orcamento(1000, 2000) == "▓▓▓░░░"
-    assert barra_orcamento(5000, 2000) == "▓▓▓▓▓▓"
+def test_separador():
     assert separador_linha(4) == "────"
 
 
