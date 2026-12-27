@@ -46,6 +46,8 @@ class EstadoConexao:
         llm_ok: Optional[bool] = None,
         embeddings_ok: Optional[bool] = None,
         motivo: Optional[str] = None,
+        por_verificar_novo: Optional[bool] = None,
+        offline_manual_novo: Optional[bool] = None,
     ) -> "EstadoConexao":
         """Devolve um novo estado com os campos indicados e timestamp atualizado."""
         return replace(
@@ -53,6 +55,8 @@ class EstadoConexao:
             llm_ok=self.llm_ok if llm_ok is None else llm_ok,
             embeddings_ok=self.embeddings_ok if embeddings_ok is None else embeddings_ok,
             motivo=motivo,
+            por_verificar=self.por_verificar if por_verificar_novo is None else por_verificar_novo,
+            offline_manual=self.offline_manual if offline_manual_novo is None else offline_manual_novo,
             ultima_verificacao=time.monotonic(),
         )
 
@@ -74,6 +78,64 @@ class ResumoPainel:
     @property
     def tem_dados(self) -> bool:
         return bool(self.pastas or self.git_ativo or self.notas or self.trechos)
+
+
+EVENTOS = (
+    "resposta_ok",
+    "erro_llm",
+    "erro_embeddings",
+    "online",
+    "offline",
+    "primeira_mensagem",
+)
+
+
+def atualizar_estado(
+    estado: EstadoConexao,
+    evento: str,
+    *,
+    offline_forcado: bool = False,
+    motivo: Optional[str] = None,
+) -> EstadoConexao:
+    """Decide o novo estado a partir de um evento, sem loops nem threads.
+
+    Quando ``offline_forcado`` é True devolve sempre Offline manual e não
+    reativa nada. Caso contrário:
+    - ``primeira_mensagem``: mantém "por verificar" até haver verificação;
+    - ``resposta_ok``: LLM online; embeddings ficam como estavam (ou são
+      reativados pelo chamador após verificaçãobem-sucedida);
+    - ``erro_llm``: LLM em baixo;
+    - ``erro_embeddings``: LLM como estava, embeddings em baixo;
+    - ``online``: ambos online;
+    - ``offline``: ambos em baixo.
+    """
+    if evento not in EVENTOS:
+        raise ValueError(f"Evento de estado desconhecido: {evento}")
+    if offline_forcado:
+        return EstadoConexao(
+            llm_ok=False,
+            embeddings_ok=False,
+            motivo="modo local forçado",
+            ultima_verificacao=time.monotonic(),
+            offline_manual=True,
+        )
+    if evento == "primeira_mensagem":
+        return estado.com(por_verificar_novo=True) if estado.por_verificar else estado
+    if evento == "resposta_ok":
+        return estado.com(llm_ok=True, motivo=None, por_verificar_novo=False)
+    if evento == "erro_llm":
+        return estado.com(llm_ok=False, motivo=motivo, por_verificar_novo=False)
+    if evento == "erro_embeddings":
+        return estado.com(embeddings_ok=False, motivo=motivo, por_verificar_novo=False)
+    if evento == "online":
+        return EstadoConexao(llm_ok=True, embeddings_ok=True, motivo=None, ultima_verificacao=time.monotonic())
+    # offline
+    return EstadoConexao(
+        llm_ok=False,
+        embeddings_ok=False,
+        motivo=motivo or "modo local",
+        ultima_verificacao=time.monotonic(),
+    )
 
 
 def glifo_estado(console: Console) -> str:

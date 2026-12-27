@@ -2,6 +2,7 @@
 
 import io
 
+import pytest
 from rich.console import Console
 from rich.theme import Theme
 
@@ -38,6 +39,23 @@ def test_estado_com_imutavel():
     assert original.online is True
     assert alterado.online is False
     assert alterado.motivo == "DEGRADED"
+
+
+def test_atualizar_estado_por_eventos():
+    from mnemo.estado import atualizar_estado
+
+    inicial = EstadoConexao(por_verificar=True)
+    assert atualizar_estado(inicial, "primeira_mensagem").etiqueta == "A verificar…"
+    assert atualizar_estado(inicial, "resposta_ok").etiqueta == "Pesquisa só por texto"
+    assert atualizar_estado(inicial, "erro_llm", motivo="timeout").etiqueta == "Sem ligação ao modelo"
+    com_llm = EstadoConexao(llm_ok=True)
+    assert atualizar_estado(com_llm, "erro_embeddings").etiqueta == "Pesquisa só por texto"
+    assert atualizar_estado(inicial, "online").etiqueta == "Online"
+    assert atualizar_estado(inicial, "offline").etiqueta == "Sem ligação ao modelo"
+    for evento in ("resposta_ok", "online", "offline", "erro_llm", "erro_embeddings", "primeira_mensagem"):
+        assert atualizar_estado(inicial, evento, offline_forcado=True).etiqueta == "Offline (manual) · /online"
+    with pytest.raises(ValueError):
+        atualizar_estado(inicial, "desconhecido")
 
 
 def test_glifo_e_formatacao():

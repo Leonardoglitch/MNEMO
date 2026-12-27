@@ -35,7 +35,7 @@ from mnemo.barra import (
     formatar_barra_inicial,
     formatar_barra_turno,
 )
-from mnemo.estado import EstadoConexao, ResumoPainel
+from mnemo.estado import EstadoConexao, ResumoPainel, atualizar_estado
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
@@ -480,40 +480,18 @@ def main() -> None:
                 indice, retain, recall, reflect = construir_memoria(vault, config, provider)
 
         def definir_estado(
-            llm_ok_novo: Optional[bool] = None,
-            emb_ok_novo: Optional[bool] = None,
-            motivo_novo: Optional[str] = None,
-            por_verificar_novo: Optional[bool] = None,
+            evento: str = "primeira_mensagem",
+            motivo: Optional[str] = None,
         ) -> EstadoConexao:
-            """Única função que altera o estado do sistema e sincroniza a barra.
-
-            Nunca permite online quando ``offline_forcado`` está ativo.
-            """
+            """Única função que aplica um evento e sincroniza a barra inferior."""
             nonlocal estado, llm_ok, health_error
             anterior = estado
+            estado = atualizar_estado(
+                estado, evento, offline_forcado=offline_forcado, motivo=motivo
+            )
+            llm_ok = estado.llm_ok
             if offline_forcado:
-                llm_ok = False
                 health_error = "modo local forçado"
-                estado = EstadoConexao(
-                    llm_ok=False,
-                    embeddings_ok=False,
-                    motivo="modo local forçado",
-                    ultima_verificacao=time.monotonic(),
-                    offline_manual=True,
-                )
-            else:
-                llm_novo = estado.llm_ok if llm_ok_novo is None else llm_ok_novo
-                emb_novo = estado.embeddings_ok if emb_ok_novo is None else emb_ok_novo
-                por_verificar = estado.por_verificar if por_verificar_novo is None else por_verificar_novo
-                motivo = None if (llm_novo and emb_novo and not por_verificar) else motivo_novo
-                llm_ok = llm_novo
-                estado = EstadoConexao(
-                    llm_ok=llm_novo,
-                    embeddings_ok=emb_novo,
-                    motivo=motivo,
-                    ultima_verificacao=time.monotonic(),
-                    por_verificar=por_verificar,
-                )
             ui.atualizar_barra(
                 formatar_barra_inicial(
                     estado, resumo, nome_modelo,
@@ -528,7 +506,7 @@ def main() -> None:
             """Uma única verificação (sem loop) de LLM + embeddings, com timeout curto."""
             nonlocal health_error
             if offline_forcado:
-                return definir_estado()
+                return definir_estado("offline")
             llm_novo = estado.llm_ok
             if confirmar_llm and cliente is not None:
                 llm_novo, health_error = cliente.health_check(
@@ -545,13 +523,15 @@ def main() -> None:
                     emb_novo = provider.reativar()
             motivo = None
             if not llm_novo:
-                motivo = health_error or "API NVIDIA indisponível"
-            elif not emb_novo and provider is not None:
-                motivo = provider.motivo
-            return definir_estado(llm_novo, emb_novo, motivo, por_verificar_novo=False)
+                return definir_estado(
+                    "erro_llm", health_error or "API NVIDIA indisponível"
+                )
+            if not emb_novo and provider is not None:
+                return definir_estado("erro_embeddings", provider.motivo)
+            return definir_estado("online")
 
         def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
-            definir_estado(emb_ok_novo=emb_online, motivo_novo=motivo if not emb_online else None)
+            definir_estado("online" if emb_online else "erro_embeddings", motivo)
             if bem_vindo_mostrado:
                 reconstruir_memoria_se_ativa()
 
@@ -566,12 +546,13 @@ def main() -> None:
                 ao_mudar_estado=ao_mudar_embeddings,
                 ao_mudar_config=lambda _m, _d: reconstruir_memoria_se_ativa() if bem_vindo_mostrado else None,
             )
-            definir_estado(llm_ok, provider.online, provider.motivo if not provider.online else health_error)
+            # Estado inicial: "A verificar" (ou offline manual), sem rede
+            definir_estado("offline" if offline_forcado else "primeira_mensagem")
             indice, retain, recall, reflect = construir_memoria(vault, config, provider)
             ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
-            definir_estado(llm_ok, False, health_error)
+            definir_estado("offline" if offline_forcado else "primeira_mensagem")
 
         # Inicializa GitLikeStore para versionamento temporal (sempre ativo se houver vault)
         git_store = GitLikeStore(vault.armazenamento.perms.raiz)
@@ -824,7 +805,7 @@ def main() -> None:
                 offline_forcado = True
                 if provider is not None:
                     provider.forcar_local()
-                definir_estado(False, False, "modo local forçado")
+                definir_estado("offline", "modo local forçado")
                 reconstruir_memoria_se_ativa()
                 continue
 
@@ -1827,7 +1808,7 @@ def main() -> None:
                     continue
                 ui.print_response(resposta_texto)
                 # O LLM respondeu -> estado central avalia LLM=True e reconecta embeddings
-                definir_estado(llm_ok_novo=True)
+                definir_estado("resposta_ok")
                 avaliar_estado(confirmar_llm=False)
                 # Atualiza a barra inferior com os tokens reais do turno
                 if config.get("show_tokens"):
@@ -1863,7 +1844,7 @@ def main() -> None:
                 # O loop principal vai tratar na próxima iteração
                 continue
             except ErroModeloNVIDIA as e:
-                definir_estado(llm_ok_novo=False, motivo_novo=str(e))
+                definir_estado("erro_llm", str(e))
                 mensagens.pop()
                 continue
 
