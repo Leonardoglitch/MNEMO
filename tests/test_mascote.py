@@ -135,6 +135,16 @@ def test_fallback_terminal_cp1252():
     assert "Mnemo" in buf.getvalue()
 
 
+def test_meio_bloco_inferior_usa_color():
+    texto = construir_texto_mascote(_console(), ("....", "...N"))
+    assert texto.plain == "   ▄"
+    span = texto.spans[0]
+    assert texto.plain[span.start:span.end] == "▄"
+    estilo = _console().get_style(str(span.style))
+    assert estilo.color is not None
+    assert estilo.bgcolor is None
+
+
 def test_matriz_invalida():
     with pytest.raises(ValueError):
         construir_texto_mascote(_console(), ("NN", "NN", "NN"))

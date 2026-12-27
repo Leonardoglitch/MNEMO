@@ -100,7 +100,7 @@ def construir_texto_mascote(
             elif top_cor is not None:
                 resultado.append("▀", style=Style(color=top_cor))
             elif bot_cor is not None:
-                resultado.append("▄", style=Style(bgcolor=bot_cor))
+                resultado.append("▄", style=Style(color=bot_cor))
             else:
                 resultado.append(" ")
         if i + 2 < len(matriz):
