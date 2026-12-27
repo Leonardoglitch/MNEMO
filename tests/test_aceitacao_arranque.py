@@ -1,6 +1,5 @@
 """Critérios de aceitação: servidor 'buraco negro' e tempos de arranque."""
 
-import json
 import socket
 import threading
 import time
@@ -91,25 +90,9 @@ def test_primeira_mensagem_respeita_timeout_verificacao(monkeypatch, vault_tmp, 
     import chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
 
-    # health_check usa o timeout de verificação (1 s) contra o buraco negro;
-    # conversar nem chega a ser chamado porque a verificação falha e /offline não está ativo
+    # timeout_verificacao_s=3: health_check (2 s) + embeddings (1 s) <= 4 s no total
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark", "timeout_verificacao_s": 3})))
     ui = preparar_main(monkeypatch, vault_tmp, ["ola"])
-    monkeypatch.setattr(
-        ClienteNVIDIA, "conversar",
-        lambda self, mensagens, ferramentas=None, stream=False: (
-            {"role": "assistant", "content": "Olá!"},
-            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        ),
-    )
-    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark", "timeout_verificacao_s": 3})))
-    monkeypatch.setattr(
-        ClienteNVIDIA, "conversar",
-        lambda self, mensagens, ferramentas=None, stream=False: (
-            {"role": "assistant", "content": "Olá!"},
-            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        ),
-    )
     inicio_primeira = {"t": 0.0, "verificacao": 0.0}
     real_health = ClienteNVIDIA.health_check
 
