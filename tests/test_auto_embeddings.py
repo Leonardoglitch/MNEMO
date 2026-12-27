@@ -95,18 +95,45 @@ def test_auto_embeddings_cai_para_local_durante_embed(monkeypatch):
     assert avisos == [True, False]
 
 
-def test_forcar_local_e_reativar(monkeypatch):
+def test_forcar_local_nao_reativa_mesmo_com_api_disponivel(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
-    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, textos, input_type="passage", dimensions=None: np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048))
+    chamadas = {"n": 0}
+
+    def embed_nvidia(self, textos, input_type="passage", dimensions=None):
+        chamadas["n"] += 1
+        return np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048)
+
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", embed_nvidia)
     provider = AutoEmbeddings(dim=512)
     assert provider.dim == 2048
     provider.forcar_local()
     assert provider.online is False
+    assert provider.forcado_local is True
     assert provider.motivo == "modo local forçado"
     assert provider.dim == 512
     assert provider.embed(["a"]).shape == (1, 512)
-    assert provider.reativar() is True
+    assert provider.reativar() is False
+    assert provider.tentar_reconexao() is False
+    assert chamadas["n"] == 1  # apenas a chamada inicial, antes de forcar_local
+
+
+def test_mudanca_dimensao_nvidia_notifica_config(monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    dim = {"valor": 2048}
+
+    def embed_nvidia(self, textos, input_type="passage", dimensions=None):
+        return np.array([0.02] * dim["valor"], dtype=np.float32).reshape(1, dim["valor"])
+
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", embed_nvidia)
+    mudancas = []
+    provider = AutoEmbeddings(dim=512)
+    provider._ao_mudar_config = lambda modelo, d: mudancas.append((modelo, d))
     assert provider.dim == 2048
+
+    dim["valor"] = 1024
+    assert provider.embed(["a"]).shape == (1, 1024)
+    assert provider.dim == 1024
+    assert mudancas[-1] == (provider.modelo, 1024)
 
 
 def test_construir_memoria_com_indice_nvidia_2048_e_fallback_local(monkeypatch, tmp_path):

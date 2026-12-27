@@ -202,6 +202,8 @@ class AutoEmbeddings:
         chave_api: Optional[str] = None,
         ttl_reconexao: float = 300.0,
         ao_mudar_estado: Optional[Callable[[bool, Optional[str]], None]] = None,
+        ao_mudar_config: Optional[Callable[[str, int], None]] = None,
+        forcado_local: bool = False,
     ) -> None:
         self._modelo_nvidia = modelo or os.environ.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
         self._dim_local = dim
@@ -209,13 +211,17 @@ class AutoEmbeddings:
         self._chave_api = chave_api
         self._ttl_reconexao = ttl_reconexao
         self._ao_mudar_estado = ao_mudar_estado
+        self._ao_mudar_config = ao_mudar_config
         self._local = FakeEmbeddings(dim=dim)
         self._nvidia: Optional[NvidiaEmbeddings] = None
         self._online = False
         self._motivo: Optional[str] = None
-        self._forcado_local = False
+        self._forcado_local = forcado_local
         self._ultima_tentativa = 0.0
-        self.tentar_reconexao()
+        if forcado_local:
+            self._definir_estado(False, "modo local forçado")
+        else:
+            self.tentar_reconexao()
 
     def _definir_estado(self, online: bool, motivo: Optional[str]) -> None:
         mudou = online != self._online
@@ -232,13 +238,20 @@ class AutoEmbeddings:
         )
 
     def tentar_reconexao(self) -> bool:
-        """Tenta ligar à API NVIDIA; devolve True se o modo online foi ativado."""
+        """Tenta ligar à API NVIDIA; devolve True se o modo online foi ativado.
+
+        Respeita ``_forcado_local``: se o offline foi forçado, não contacta a API.
+        """
+        if self._forcado_local:
+            return False
         try:
             nvidia = self._criar_nvidia()
             vecs = nvidia.embed(["teste"], input_type="passage")
             self._dim_nvidia = int(vecs.shape[1])
             self._nvidia = nvidia
             self._definir_estado(True, None)
+            if self._ao_mudar_config is not None:
+                self._ao_mudar_config(self.modelo, self.dim)
             return True
         except ErroModeloNVIDIA as exc:
             self._nvidia = None
@@ -250,10 +263,13 @@ class AutoEmbeddings:
         self._forcado_local = True
         self._nvidia = None
         self._definir_estado(False, "modo local forçado")
+        if self._ao_mudar_config is not None:
+            self._ao_mudar_config(self.modelo, self.dim)
 
     def reativar(self) -> bool:
-        """Reativa a tentativa de ligação à NVIDIA."""
-        self._forcado_local = False
+        """Reativa a tentativa de ligação à NVIDIA (só se não foi forçado local)."""
+        if self._forcado_local:
+            return False
         return self.tentar_reconexao()
 
     def embed(
@@ -267,10 +283,18 @@ class AutoEmbeddings:
                 self.tentar_reconexao()
         if self._online and self._nvidia is not None:
             try:
-                return self._nvidia.embed(textos, input_type=input_type, dimensions=dimensions)
+                resultado = self._nvidia.embed(textos, input_type=input_type, dimensions=dimensions)
+                nova_dim = int(resultado.shape[1])
+                if nova_dim != self._dim_nvidia:
+                    self._dim_nvidia = nova_dim
+                    if self._ao_mudar_config is not None:
+                        self._ao_mudar_config(self.modelo, self.dim)
+                return resultado
             except ErroModeloNVIDIA as exc:
                 self._nvidia = None
                 self._definir_estado(False, str(exc))
+                if self._ao_mudar_config is not None:
+                    self._ao_mudar_config(self.modelo, self.dim)
         return self._local.embed(textos, input_type=input_type, dimensions=dimensions)
 
     @property
@@ -290,6 +314,10 @@ class AutoEmbeddings:
     @property
     def motivo(self) -> Optional[str]:
         return self._motivo
+
+    @property
+    def forcado_local(self) -> bool:
+        return self._forcado_local
 
 
 # Cache LRU simples para embeddings de consulta
