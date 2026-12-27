@@ -74,8 +74,8 @@ def test_fallback_embeddings_local_quando_nvidia_degrada(monkeypatch):
     assert isinstance(provider, AutoEmbeddings)
     assert provider.online is False
     assert provider.dim == 512
-    assert chamadas  # tentou a API antes de degradar
-    assert avisos == []  # nasce offline: não há transição a anunciar
+    assert chamadas == []  # nenhuma chamada de rede no arranque
+    assert avisos == []  # nasce em modo local: não há transição a anunciar
 
 
 def test_ao_tool_regista_nomes(vault):

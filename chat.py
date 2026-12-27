@@ -223,6 +223,7 @@ def inicializar_embeddings(
         ao_mudar_estado=ao_mudar_estado,
         ao_mudar_config=ao_mudar_config,
         forcado_local=bool(config.get("offline_forcado", False)),
+        arrancar_local=True,
     )
 
 
@@ -465,7 +466,13 @@ def main() -> None:
         provider: Optional[AutoEmbeddings] = None
         indice = None
         resumo = ResumoPainel()
-        estado = EstadoConexao(llm_ok=False, embeddings_ok=False, motivo="modo local forçado" if offline_forcado else None)
+        estado = EstadoConexao(
+            llm_ok=False,
+            embeddings_ok=False,
+            motivo="modo local forçado" if offline_forcado else None,
+            por_verificar=not offline_forcado,
+            offline_manual=offline_forcado,
+        )
 
         def reconstruir_memoria_se_ativa() -> None:
             nonlocal indice, retain, recall, reflect
@@ -476,6 +483,7 @@ def main() -> None:
             llm_ok_novo: Optional[bool] = None,
             emb_ok_novo: Optional[bool] = None,
             motivo_novo: Optional[str] = None,
+            por_verificar_novo: Optional[bool] = None,
         ) -> EstadoConexao:
             """Única função que altera o estado do sistema e sincroniza a barra.
 
@@ -491,17 +499,20 @@ def main() -> None:
                     embeddings_ok=False,
                     motivo="modo local forçado",
                     ultima_verificacao=time.monotonic(),
+                    offline_manual=True,
                 )
             else:
                 llm_novo = estado.llm_ok if llm_ok_novo is None else llm_ok_novo
                 emb_novo = estado.embeddings_ok if emb_ok_novo is None else emb_ok_novo
-                motivo = motivo_novo if not (llm_novo and emb_novo) else None
+                por_verificar = estado.por_verificar if por_verificar_novo is None else por_verificar_novo
+                motivo = None if (llm_novo and emb_novo and not por_verificar) else motivo_novo
                 llm_ok = llm_novo
                 estado = EstadoConexao(
                     llm_ok=llm_novo,
                     embeddings_ok=emb_novo,
                     motivo=motivo,
                     ultima_verificacao=time.monotonic(),
+                    por_verificar=por_verificar,
                 )
             ui.atualizar_barra(
                 formatar_barra_inicial(
@@ -509,22 +520,23 @@ def main() -> None:
                     vault=vault.armazenamento.perms.raiz.name,
                 )
             )
-            if bem_vindo_mostrado and estado.online != anterior.online:
+            if bem_vindo_mostrado and estado.etiqueta != anterior.etiqueta:
                 ui.mostrar_estado(estado)
             return estado
 
         def avaliar_estado(confirmar_llm: bool = True) -> EstadoConexao:
-            """Avalia LLM + embeddings e actualiza o estado via definir_estado."""
+            """Uma única verificação (sem loop) de LLM + embeddings, com timeout curto."""
             nonlocal health_error
             if offline_forcado:
                 return definir_estado()
             llm_novo = estado.llm_ok
             if confirmar_llm and cliente is not None:
-                llm_novo, health_error = cliente.health_check()
+                llm_novo, health_error = cliente.health_check(
+                    timeout=int(config.get("timeout_verificacao_s", 3))
+                )
             emb_novo = estado.embeddings_ok
             if provider is not None:
                 if emb_novo:
-                    # Já online: confirma que a API ainda responde ao embutir
                     try:
                         provider.embed(["teste"])
                     except Exception:
@@ -536,7 +548,7 @@ def main() -> None:
                 motivo = health_error or "API NVIDIA indisponível"
             elif not emb_novo and provider is not None:
                 motivo = provider.motivo
-            return definir_estado(llm_novo, emb_novo, motivo)
+            return definir_estado(llm_novo, emb_novo, motivo, por_verificar_novo=False)
 
         def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
             definir_estado(emb_ok_novo=emb_online, motivo_novo=motivo if not emb_online else None)
@@ -1785,10 +1797,12 @@ def main() -> None:
             # Mensagem normal do utilizador -> adiciona ao histórico e processa
             mensagens.append({"role": "user", "content": texto})
             
-            # Captura título da 1.ª mensagem (se não for comando)
+            # Captura título da 1.ª mensagem e faz a única verificação de estado
             if primeira_msg:
                 conversa_titulo = generate_instant_title(texto)
                 primeira_msg = False
+                if estado.por_verificar:
+                    avaliar_estado(confirmar_llm=True)
             
             try:
                 if offline_forcado or cliente is None:

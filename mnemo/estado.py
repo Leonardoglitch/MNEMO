@@ -21,14 +21,25 @@ class EstadoConexao:
     embeddings_ok: bool = False
     motivo: Optional[str] = None
     ultima_verificacao: float = 0.0
+    por_verificar: bool = False
+    offline_manual: bool = False
 
     @property
     def online(self) -> bool:
-        return self.llm_ok and self.embeddings_ok
+        return not self.por_verificar and not self.offline_manual and self.llm_ok and self.embeddings_ok
 
     @property
     def etiqueta(self) -> str:
-        return "Online" if self.online else "Offline"
+        """Texto do estado para o utilizador (Tarefa 2)."""
+        if self.offline_manual:
+            return "Offline (manual) · /online"
+        if self.por_verificar:
+            return "A verificar…"
+        if not self.llm_ok:
+            return "Sem ligação ao modelo"
+        if not self.embeddings_ok:
+            return "Pesquisa só por texto"
+        return "Online"
 
     def com(
         self,

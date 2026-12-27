@@ -27,7 +27,9 @@ def test_estado_agregado():
     assert EstadoConexao(True, True).etiqueta == "Online"
     assert EstadoConexao(True, False).online is False
     assert EstadoConexao(False, True).online is False
-    assert EstadoConexao(False, False).etiqueta == "Offline"
+    assert EstadoConexao(False, False).etiqueta == "Sem ligação ao modelo"
+    assert EstadoConexao(por_verificar=True).etiqueta == "A verificar…"
+    assert EstadoConexao(offline_manual=True).etiqueta == "Offline (manual) · /online"
 
 
 def test_estado_com_imutavel():
@@ -42,21 +44,21 @@ def test_glifo_e_formatacao():
     assert glifo_estado(_console()) == "●"
     assert glifo_estado(_console(legacy=True)) == "•"
     assert formatar_estado(_console(), EstadoConexao(True, True)) == "[success]● Online[/success]"
-    assert formatar_estado(_console(), EstadoConexao(True, False)) == "[error]● Offline[/error]"
-    assert formatar_estado(_console(legacy=True), EstadoConexao(False, False)) == "[error]• Offline[/error]"
+    assert formatar_estado(_console(), EstadoConexao(True, False)) == "[error]● Pesquisa só por texto[/error]"
+    assert formatar_estado(_console(legacy=True), EstadoConexao(False, False)) == "[error]• Sem ligação ao modelo[/error]"
 
 
-def test_welcome_com_bolinha_online_e_offline():
-    for estado, esperado in (
-        (EstadoConexao(True, True), "● Online"),
-        (EstadoConexao(True, False, motivo="DEGRADED"), "● Offline"),
-    ):
+def test_welcome_sem_estado_no_topo():
+    from mnemo.estado import ResumoPainel
+    resumo = ResumoPainel(notas=9, trechos=15, git_ativo=True, git_branch="main", git_commits=24)
+    for estado in (EstadoConexao(True, True), EstadoConexao(True, False, motivo="DEGRADED")):
         buf = io.StringIO()
         ui = ChatUI(Config({"theme": "dark"}))
         ui.console = Console(file=buf, width=100, force_terminal=False, theme=ui._build_theme())
-        ui.welcome("vault-teste", "modelo", estado=estado)
-        assert esperado in buf.getvalue()
-        assert "Mnemo" in buf.getvalue()
+        ui.welcome("vault-teste", "modelo", estado=estado, resumo=resumo)
+        assert "Online" not in buf.getvalue()
+        assert "Offline" not in buf.getvalue()
+        assert "Welcome to MNEMO" in buf.getvalue()
 
 
 def test_welcome_cp1252_sem_erro():
@@ -64,7 +66,7 @@ def test_welcome_cp1252_sem_erro():
     ui = ChatUI(Config({"theme": "dark"}))
     ui.console = Console(file=buf, width=100, force_terminal=False, theme=ui._build_theme())
     ui.welcome("vault-teste", "modelo", estado=EstadoConexao(False, False))
-    assert "• Offline" in buf.getvalue()
+    assert "Mnemo" in buf.getvalue()
     assert "▀" not in buf.getvalue()
 
 
@@ -81,7 +83,7 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "API DEGRADED"))
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self, timeout=None: (False, "API DEGRADED"))
     monkeypatch.setattr(
         NvidiaEmbeddings,
         "embed",
@@ -180,7 +182,7 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
     )
 
     # health_check falha no arranque, mas conversar() funciona
-    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "HTTP 400 DEGRADED"))
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self, timeout=None: (False, "HTTP 400 DEGRADED"))
     monkeypatch.setattr(
         ClienteNVIDIA,
         "conversar",
@@ -276,7 +278,7 @@ def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):
 
     chamadas_rede = {"n": 0}
 
-    def _health(self):
+    def _health(self, timeout=None):
         chamadas_rede["n"] += 1
         return True, None
 

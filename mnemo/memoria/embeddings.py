@@ -204,6 +204,7 @@ class AutoEmbeddings:
         ao_mudar_estado: Optional[Callable[[bool, Optional[str]], None]] = None,
         ao_mudar_config: Optional[Callable[[str, int], None]] = None,
         forcado_local: bool = False,
+        arrancar_local: bool = False,
     ) -> None:
         self._modelo_nvidia = modelo or os.environ.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
         self._dim_local = dim
@@ -220,6 +221,8 @@ class AutoEmbeddings:
         self._ultima_tentativa = 0.0
         if forcado_local:
             self._definir_estado(False, "modo local forçado")
+        elif arrancar_local:
+            self._motivo = "por verificar"
         else:
             self.tentar_reconexao()
 

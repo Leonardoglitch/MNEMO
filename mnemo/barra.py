@@ -103,7 +103,7 @@ def formatar_barra_inicial(
 ) -> str:
     """Barra inferior antes da primeira pergunta (modelo/estado)."""
     glifo = bolinha(encoding)
-    estado_txt = f"{glifo} Online" if (estado is not None and estado.online) else f"{glifo} Offline"
+    estado_txt = f"{glifo} {estado.etiqueta}" if estado is not None else f"{glifo} Offline"
     pecas = [estado_txt, vault]
     if resumo.notas:
         pecas.append(f"{resumo.notas} notas")
@@ -131,12 +131,12 @@ def formatar_barra_turno(m: MetricaTurno, encoding: str = "utf-8") -> str:
             partes.append(f"{m.segundos:.1f}s")
         if m.tokens_turno:
             partes.append(formatar_tokens(m.tokens_turno))
-        estado_txt = f"{glifo} LLM" if (m.estado is not None and m.estado.llm_ok) else f"{glifo} Offline"
+        estado_txt = f"{glifo} {m.estado.etiqueta}" if m.estado is not None else f"{glifo} Offline"
         partes.append(estado_txt)
     else:
         if m.estado is not None:
-            partes.insert(0, f"{glifo} {'Online' if m.estado.online else 'Offline'}")
-        partes.append(f"turn: {formatar_tokens(m.tokens_turno)} [{barra_orcamento(m.tokens_turno, m.orcamento_tokens, encoding)}]")
+            partes.insert(0, f"{glifo} {m.estado.etiqueta}")
+        partes.append(f"turn: {formatar_tokens(m.tokens_turno)}")
         partes.append("/ commands")
 
     # Remove o marcador ✦ do ramo concluído (o estado já abre a linha)

@@ -24,6 +24,9 @@ DEFAULTS: Dict[str, Any] = {
     "show_tokens": True,                 # mostrar contador de tokens
     "show_mascote": True,                # mostrar mascote no painel de boas-vindas
     "offline_forcado": False,            # forçar modo local sem contactar a NVIDIA
+    "timeout_verificacao_s": 3,          # timeout de uma verificação de estado
+    "timeout_pedido_s": 60,              # timeout de pedidos ao LLM (embeddings: metade)
+    "intervalo_reconexao_s": 300,        # intervalo mínimo entre verificações falhadas
     # Memória (Retain/Recall/Reflect)
     "NVIDIA_EMBED_MODEL": "nvidia/nemotron-3.5-embed-1b",
     "dim_embeddings": 512,

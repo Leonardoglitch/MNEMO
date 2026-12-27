@@ -60,11 +60,15 @@ def test_boas_vindas_duas_linhas_sem_estado():
 
 def test_barra_inicial():
     barra = formatar_barra_inicial(OFFLINE, RESUMO, MODELO, vault="vault-teste")
-    assert "● Offline" in barra
+    assert "● Pesquisa só por texto" in barra
     assert "vault-teste" in barra
     assert "nemotron-3.5-lightning-30b-a3b" in barra
     assert "/ commands" in barra
     assert "/online" in barra
+    por_verificar = EstadoConexao(por_verificar=True)
+    assert "● A verificar…" in formatar_barra_inicial(por_verificar, RESUMO, MODELO, vault="vault-teste")
+    manual = EstadoConexao(offline_manual=True)
+    assert "● Offline (manual) · /online" in formatar_barra_inicial(manual, RESUMO, MODELO, vault="vault-teste")
 
 
 def test_barra_turno_em_curso_com_dados_reais():
@@ -83,7 +87,7 @@ def test_barra_turno_em_curso_com_dados_reais():
     assert "tool: search(1)" in barra
     assert "2.0s" in barra
     assert "1.2k tok" in barra
-    assert "● LLM" in barra
+    assert "● Pesquisa só por texto" in barra
 
 
 def test_barra_turno_em_curso_omite_campos_sem_valor():
@@ -102,7 +106,8 @@ def test_barra_turno_concluida():
         em_curso=False,
     )
     barra = formatar_barra_turno(m)
-    assert "● Offline" in barra
+    assert "● Pesquisa só por texto" in barra
     assert "✦" not in barra
-    assert "turn: 1.4k tok [▓▓▓▓░░]" in barra
+    assert "turn: 1.4k tok" in barra
+    assert "▓" not in barra and "░" not in barra
     assert "/ commands" in barra

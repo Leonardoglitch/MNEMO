@@ -102,7 +102,7 @@ def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
     from mnemo.memoria.embeddings import NvidiaEmbeddings
 
     # Sem rede: health check e embeddings falham logo (sem sleeps longos)
-    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "offline"))
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self, timeout=None: (False, "offline"))
     monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, *a, **k: (_ for _ in ()).throw(
         __import__("mnemo.modelo_nvidia", fromlist=["ErroModeloNVIDIA"]).ErroModeloNVIDIA("offline")
     ))
@@ -110,6 +110,44 @@ def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
     ui = preparar_main(monkeypatch, vault_tmp, [comando])
     chat.main()  # não deve lançar UnboundLocalError nem outra exceção
     assert ui.erros == []
+
+
+def test_arranque_sem_rede_e_verificacao_unica_na_primeira_mensagem(monkeypatch, vault_tmp):
+    import chat
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+    import numpy as np
+
+    chamadas = {"health": 0, "conversar": 0, "embed": 0}
+
+    def _health(self, timeout=None):
+        chamadas["health"] += 1
+        assert timeout == 3
+        return True, None
+
+    def _conversar(self, mensagens, ferramentas=None, stream=False):
+        chamadas["conversar"] += 1
+        return (
+            {"role": "assistant", "content": "Olá!"},
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        )
+
+    def _embed(self, textos, input_type="passage", dimensions=None):
+        chamadas["embed"] += 1
+        return np.array([0.02] * 512, dtype=np.float32).reshape(1, 512)
+
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", _health)
+    monkeypatch.setattr(ClienteNVIDIA, "conversar", _conversar)
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", _embed)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+
+    ui = preparar_main(monkeypatch, vault_tmp, ["sair"])
+    barra_inicial = []
+    original_atualizar = ui.atualizar_barra
+    ui.atualizar_barra = lambda t: (barra_inicial.append(t), original_atualizar(t))
+    chat.main()
+    assert "● A verificar…" in barra_inicial[0]
+    assert chamadas == {"health": 0, "conversar": 0, "embed": 0}
 
 
 def test_offline_forcado_sem_chamadas_rede_e_online_reativa(monkeypatch, vault_tmp):
@@ -120,7 +158,7 @@ def test_offline_forcado_sem_chamadas_rede_e_online_reativa(monkeypatch, vault_t
 
     chamadas = {"llm": 0, "emb": 0}
 
-    def _health(self):
+    def _health(self, timeout=None):
         chamadas["llm"] += 1
         return True, None
 

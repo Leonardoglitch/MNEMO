@@ -213,13 +213,19 @@ class ClienteNVIDIA:
         finally:
             resposta.close()
 
-    def health_check(self) -> tuple[bool, Optional[str]]:
-        """Verifica se a API está acessível com um pedido mínimo.
-        
+    def health_check(self, timeout: Optional[int] = None) -> tuple[bool, Optional[str]]:
+        """Verifica se a API está acessível com um pedido mínimo (1 tentativa).
+
+        Args:
+            timeout: segundos máximos de espera; None usa o timeout do cliente.
+
         Returns:
             tuple: (sucesso, mensagem_erro) - sucesso é True se OK, False caso contrário;
                    mensagem_erro contém detalhes se falhou, None se sucesso.
         """
+        timeout_anterior = self.timeout
+        if timeout is not None:
+            self.timeout = timeout
         try:
             self._pedido_json({
                 "model": self.modelo,
@@ -229,3 +235,5 @@ class ClienteNVIDIA:
             return True, None
         except Exception as e:
             return False, str(e)
+        finally:
+            self.timeout = timeout_anterior
