@@ -184,8 +184,8 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
     assert any(s[0] == "estado" and s[1] is False for s in ui_stub.saidas)
 
 
-def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
-    """Arranque offline (health check falha), mas 1.ª resposta OK -> ● Online."""
+def test_estado_muda_para_online_apos_resposta_llm_e_embeddings(monkeypatch, tmp_path):
+    """Arranque 'A verificar', 1.ª mensagem reativa embeddings e LLM responde -> ● Online."""
     import sys
     from contextlib import nullcontext
     from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
@@ -274,8 +274,8 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
 
     assert ui_stub.saidas[0] == ("welcome", False)
     assert ("resposta", "Olá!") in ui_stub.saidas
-    # conversar() respondeu (resposta_ok), embeddings ainda em baixo -> Pesquisa só por texto
-    assert "● Pesquisa só por texto" in ui_stub.barra
+    # avaliar_estado na 1.ª mensagem reativou embeddings e conversar() respondeu -> Online
+    assert "● Online" in ui_stub.barra
 
 
 def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):

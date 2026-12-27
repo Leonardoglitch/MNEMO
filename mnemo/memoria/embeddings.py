@@ -244,22 +244,20 @@ class AutoEmbeddings:
         if mudou and self._ao_mudar_estado is not None:
             self._ao_mudar_estado(online, motivo)
 
-    def _criar_nvidia(self) -> NvidiaEmbeddings:
+    def _criar_nvidia(self, timeout: int = 30, max_retries: int = 3) -> NvidiaEmbeddings:
         return NvidiaEmbeddings(
             chave_api=self._chave_api,
             modelo=self._modelo_nvidia,
-            timeout=30,
+            timeout=timeout,
+            max_retries=max_retries,
         )
 
-    def tentar_reconexao(self) -> bool:
-        """Tenta ligar à API NVIDIA; devolve True se o modo online foi ativado.
-
-        Respeita ``_forcado_local``: se o offline foi forçado, não contacta a API.
-        """
+    def tentar_reconexao(self, timeout: int = 30) -> bool:
+        """Uma única tentativa de ligação à API NVIDIA (sem retries)."""
         if self._forcado_local:
             return False
         try:
-            nvidia = self._criar_nvidia()
+            nvidia = self._criar_nvidia(timeout=timeout, max_retries=1)
             vecs = nvidia.embed(["teste"], input_type="passage")
             self._dim_nvidia = int(vecs.shape[1])
             self._nvidia = nvidia
@@ -280,10 +278,10 @@ class AutoEmbeddings:
         if self._ao_mudar_config is not None:
             self._ao_mudar_config(self.modelo, self.dim)
 
-    def reativar(self) -> bool:
+    def reativar(self, timeout: int = 30) -> bool:
         """Reativa explicitamente a ligação à NVIDIA (usada por /online)."""
         self._forcado_local = False
-        return self.tentar_reconexao()
+        return self.tentar_reconexao(timeout=timeout)
 
     def embed(
         self,

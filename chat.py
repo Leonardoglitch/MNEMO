@@ -522,20 +522,16 @@ def main() -> None:
             ):
                 return estado  # ainda dentro do intervalo: nenhum pedido
             ultima_verificacao = time.monotonic()
+            timeout_ver = int(config.get("timeout_verificacao_s", 3))
+            timeout_emb = max(1, timeout_ver // 2)
+            timeout_llm = max(1, timeout_ver - timeout_emb)
             llm_novo = estado.llm_ok
             if confirmar_llm and cliente is not None:
-                llm_novo, health_error = cliente.health_check(
-                    timeout=int(config.get("timeout_verificacao_s", 3))
-                )
+                llm_novo, health_error = cliente.health_check(timeout=timeout_llm)
             emb_novo = estado.embeddings_ok
             if provider is not None:
-                if emb_novo:
-                    try:
-                        provider.embed(["teste"])
-                    except Exception:
-                        emb_novo = False
-                elif llm_novo:
-                    emb_novo = provider.reativar()
+                # Verificação de estado: uma tentativa, sem retries
+                emb_novo = provider.reativar(timeout=timeout_emb)
             motivo = None
             if not llm_novo:
                 return definir_estado(
@@ -616,6 +612,16 @@ def main() -> None:
             if not texto:
                 continue
 
+            low = texto.lower()
+            if low in {"sair", "exit", "quit"}:
+                ui.console.print("[Saindo... a gravar histórico]")
+                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
+                break
+
+            # Primeira verificação de estado (1 tentativa) antes de qualquer pedido de memória
+            if estado.por_verificar:
+                avaliar_estado(confirmar_llm=True)
+
             # Recall automático (memória) antes de processar a mensagem
             from dataclasses import replace as _replace
             t0 = time.monotonic()
@@ -633,12 +639,6 @@ def main() -> None:
                     contexto_memoria = reflect.construir_contexto(texto, resultados, budget)
                     # Injeta contexto no system message temporariamente
                     mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
-
-            low = texto.lower()
-            if low in {"sair", "exit", "quit"}:
-                ui.console.print("[Saindo... a gravar histórico]")
-                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
-                break
 
             if texto == "/salvar":
                 _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
@@ -1792,13 +1792,11 @@ def main() -> None:
             # Mensagem normal do utilizador -> adiciona ao histórico e processa
             mensagens.append({"role": "user", "content": texto})
             
-            # Captura título da 1.ª mensagem e faz a única verificação de estado
+            # Captura título da 1.ª mensagem
             if primeira_msg:
                 conversa_titulo = generate_instant_title(texto)
                 primeira_msg = False
-                if estado.por_verificar:
-                    avaliar_estado(confirmar_llm=True)
-            
+
             try:
                 if offline_forcado or cliente is None:
                     ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
