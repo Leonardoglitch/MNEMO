@@ -1,0 +1,112 @@
+"""Testes de comandos e comportamento de arranque do chat.py (sem rede)."""
+
+import io
+import sys
+from contextlib import nullcontext
+
+import pytest
+from rich.console import Console
+
+from config import Config
+
+
+class SessionFalsa:
+    def __init__(self, respostas):
+        self.respostas = list(respostas)
+
+    def prompt(self, texto=""):
+        return self.respostas.pop(0)
+
+
+class UIStub:
+    def __init__(self, respostas):
+        self.console = Console(file=io.StringIO(), width=100, force_terminal=False)
+        self.saidas = []
+        self.erros = []
+        self._session = SessionFalsa(respostas)
+        self.barra = ""
+
+    @property
+    def session(self):
+        return self._session
+
+    def update_completer(self, root):
+        pass
+
+    def welcome(self, vault, model, estado=None, resumo=None):
+        pass
+
+    def mostrar_estado(self, estado, detalhe=None):
+        self.saidas.append(("estado", estado))
+
+    def show_status(self, *args, **kwargs):
+        pass
+
+    def prompt(self, texto=None):
+        return self._session.prompt(texto or "")
+
+    def atualizar_barra(self, texto):
+        self.barra = texto
+
+    def thinking(self, detalhe=None):
+        return nullcontext()
+
+    def print_response(self, texto):
+        pass
+
+    def print_error(self, msg):
+        self.erros.append(msg)
+
+    def confirm(self, *args, **kwargs):
+        return True
+
+    def clear(self):
+        pass
+
+    def print_panel(self, *args, **kwargs):
+        pass
+
+
+@pytest.fixture
+def vault_tmp(tmp_path):
+    vault = tmp_path / "vault"
+    (vault / "notas" / "projetos").mkdir(parents=True)
+    (vault / ".vault").mkdir()
+    (vault / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+    return vault
+
+
+def preparar_main(monkeypatch, vault_tmp, respostas, offline=False):
+    import chat
+    ui = UIStub(respostas + ["sair"])
+    argv = ["chat.py", "--vault", str(vault_tmp), "--theme", "dark", "--no-mascote"]
+    if offline:
+        argv.append("--offline")
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(chat, "ChatUI", lambda config: ui)
+    monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark"})))
+    monkeypatch.setattr(chat, "_salvar_historico", lambda *a, **k: None)
+    return ui
+
+
+@pytest.mark.parametrize("comando", [
+    "/memoria stats", "/git branches", "/timeline", "/tag", "/tags", "/delete x",
+])
+def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
+    import chat
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    # Sem rede: health check e embeddings falham logo (sem sleeps longos)
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self: (False, "offline"))
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", lambda self, *a, **k: (_ for _ in ()).throw(
+        __import__("mnemo.modelo_nvidia", fromlist=["ErroModeloNVIDIA"]).ErroModeloNVIDIA("offline")
+    ))
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    ui = preparar_main(monkeypatch, vault_tmp, [comando])
+    chat.main()  # não deve lançar UnboundLocalError nem outra exceção
+    assert ui.erros == []

@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 import time
@@ -647,7 +648,6 @@ def main() -> None:
 
             if texto.startswith("/historico"):
                 # Parse flags: --since YYYY-MM-DD --until YYYY-MM-DD --model <modelo>
-                import shlex
                 parts = shlex.split(texto)
                 
                 # Extrai flags
