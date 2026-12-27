@@ -375,6 +375,7 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
 
 def main() -> None:
     """Função principal: configura ambiente, valida, inicia loop de conversa."""
+    offline_forcado = False
     parser = argparse.ArgumentParser(description="Conversa com o Nemotron ligado ao Vault do Mnemo.")
     parser.add_argument("--vault", default=None, help="Pasta raiz do vault (padrão: config ou vault-teste)")
     parser.add_argument("--modelo", default=None, help="ID do modelo NVIDIA")
@@ -450,18 +451,9 @@ def main() -> None:
         # atualiza completer com pastas permitidas (path completion)
         ui.update_completer(vault_path)
 
-        # Health check rápido com retry (3 tentativas curtas) — nunca impede o arranque
+        # Nenhuma chamada de rede no arranque: o prompt aparece em segundos
         offline_forcado = bool(config.get("offline_forcado", False))
-        if cliente is not None and not offline_forcado:
-            for _ in range(3):
-                try:
-                    llm_ok, health_error = cliente.health_check()
-                    if llm_ok:
-                        break
-                except Exception as e:
-                    health_error = str(e)
-                time.sleep(0.3)
-        elif offline_forcado:
+        if offline_forcado:
             health_error = "modo local forçado"
 
         nome_modelo = cliente.modelo if cliente is not None else "(local)"
@@ -817,6 +809,7 @@ def main() -> None:
                 continue
 
             if texto == "/offline":
+                offline_forcado = True
                 if provider is not None:
                     provider.forcar_local()
                 definir_estado(False, False, "modo local forçado")
@@ -824,8 +817,11 @@ def main() -> None:
                 continue
 
             if texto == "/online":
+                offline_forcado = False
                 modelo_antes = provider.modelo if provider is not None else None
-                avaliar_estado()
+                if provider is not None:
+                    provider.reativar()
+                avaliar_estado(confirmar_llm=True)
                 if provider is not None and provider.modelo != modelo_antes:
                     reconstruir_memoria_se_ativa()
                 ui.mostrar_estado(estado, detalhe=estado.motivo)
@@ -1343,6 +1339,9 @@ def main() -> None:
 
             # ==================== AGENTES ESPECIALIZADOS (F15) ====================
             if texto.startswith("/agente "):
+                if offline_forcado:
+                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                    continue
                 parts = shlex.split(texto)
                 if len(parts) < 2:
                     ui.console.print("[warning]Uso:[/warning] /agente listar|info|executar|historico")
@@ -1489,6 +1488,9 @@ def main() -> None:
                     continue
 
             if texto == "/memorizar":
+                if offline_forcado:
+                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                    continue
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                     continue
@@ -1527,6 +1529,9 @@ def main() -> None:
                 continue
 
             if texto.startswith("/refletir"):
+                if offline_forcado:
+                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                    continue
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                     continue
@@ -1786,8 +1791,8 @@ def main() -> None:
                 primeira_msg = False
             
             try:
-                if cliente is None:
-                    ui.print_error("API NVIDIA indisponível; use /online para tentar reconectar ou trabalhe com os comandos do vault.")
+                if offline_forcado or cliente is None:
+                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
                     mensagens.pop()
                     continue
                 def _registar_tool(nome_tool: str) -> None:

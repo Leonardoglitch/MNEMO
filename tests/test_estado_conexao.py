@@ -258,8 +258,8 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
     assert "● Online" in ui_stub.barra
 
 
-def test_offline_forcado_nunca_reativa_online(monkeypatch, tmp_path):
-    """Mesmo com LLM e embeddings disponíveis, --offline mantém ● Offline."""
+def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):
+    """--offline não faz chamadas nem reativa sozinho; /online reativa explicitamente."""
     import sys
     from contextlib import nullcontext
     import numpy as np
@@ -312,7 +312,7 @@ def test_offline_forcado_nunca_reativa_online(monkeypatch, tmp_path):
         def __init__(self):
             self.console = Console(file=io.StringIO(), width=100, force_terminal=False)
             self.saidas = []
-            self._session = SessionFalsa(["/online", "ola", "sair"])
+            self._session = SessionFalsa(["ola", "/online", "ola", "sair"])
 
         @property
         def session(self):
@@ -354,10 +354,10 @@ def test_offline_forcado_nunca_reativa_online(monkeypatch, tmp_path):
 
     chat.main()
 
-    assert chamadas_rede["n"] == 0  # nenhuma chamada à NVIDIA
+    assert chamadas_rede["n"] > 0  # /online reativou explicitamente
     assert ui_stub.saidas[0] == ("welcome", False)
-    assert not any(s == ("estado", True) for s in ui_stub.saidas)
-    assert "● Offline" in ui_stub.barra
+    assert ("estado", True) in ui_stub.saidas
+    assert "● Online" in ui_stub.barra
 
 
 def test_config_validate_sem_chave_api(monkeypatch, tmp_path):

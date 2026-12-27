@@ -267,9 +267,8 @@ class AutoEmbeddings:
             self._ao_mudar_config(self.modelo, self.dim)
 
     def reativar(self) -> bool:
-        """Reativa a tentativa de ligação à NVIDIA (só se não foi forçado local)."""
-        if self._forcado_local:
-            return False
+        """Reativa explicitamente a ligação à NVIDIA (usada por /online)."""
+        self._forcado_local = False
         return self.tentar_reconexao()
 
     def embed(

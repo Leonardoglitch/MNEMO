@@ -110,3 +110,42 @@ def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
     ui = preparar_main(monkeypatch, vault_tmp, [comando])
     chat.main()  # não deve lançar UnboundLocalError nem outra exceção
     assert ui.erros == []
+
+
+def test_offline_forcado_sem_chamadas_rede_e_online_reativa(monkeypatch, vault_tmp):
+    import chat
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+    import numpy as np
+
+    chamadas = {"llm": 0, "emb": 0}
+
+    def _health(self):
+        chamadas["llm"] += 1
+        return True, None
+
+    def _conversar(self, mensagens, ferramentas=None, stream=False):
+        chamadas["llm"] += 1
+        return (
+            {"role": "assistant", "content": "Olá!"},
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        )
+
+    def _embed(self, textos, input_type="passage", dimensions=None):
+        chamadas["emb"] += 1
+        return np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048)
+
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", _health)
+    monkeypatch.setattr(ClienteNVIDIA, "conversar", _conversar)
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", _embed)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+
+    ui = preparar_main(monkeypatch, vault_tmp, ["ola", "/memorizar", "/refletir", "/offline", "ola", "/online", "ola"], offline=True)
+    chat.main()
+
+    # Com --offline e /offline: nenhuma chamada até /online; depois /online reativa
+    assert chamadas["llm"] == 2  # health_check + conversar após /online
+    assert chamadas["emb"] >= 1  # reativar em /online
+    assert "Modo offline" in ui.console.file.getvalue()
+    assert "● Online" in ui.barra
+

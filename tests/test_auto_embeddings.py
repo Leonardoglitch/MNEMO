@@ -112,9 +112,11 @@ def test_forcar_local_nao_reativa_mesmo_com_api_disponivel(monkeypatch):
     assert provider.motivo == "modo local forçado"
     assert provider.dim == 512
     assert provider.embed(["a"]).shape == (1, 512)
-    assert provider.reativar() is False
     assert provider.tentar_reconexao() is False
     assert chamadas["n"] == 1  # apenas a chamada inicial, antes de forcar_local
+    # /online pode reativar explicitamente
+    assert provider.reativar() is True
+    assert provider.online is True
 
 
 def test_mudanca_dimensao_nvidia_notifica_config(monkeypatch):
