@@ -475,8 +475,12 @@ def main() -> None:
         estado = EstadoConexao(
             llm_ok=False,
             embeddings_ok=False,
-            motivo="modo local forçado" if offline_forcado else None,
-            por_verificar=not offline_forcado,
+            motivo=(
+                "modo local forçado" if offline_forcado
+                else (health_error if cliente is None else None)
+            ),
+            # Sem chave (cliente=None) sabemos já que estamos offline
+            por_verificar=not offline_forcado and cliente is not None,
             offline_manual=offline_forcado,
         )
 

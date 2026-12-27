@@ -159,6 +159,24 @@ def test_sem_threads_em_segundo_plano(monkeypatch, vault_tmp):
     assert threading.active_count() <= antes
 
 
+def test_arranque_sem_api_key_rapido_e_offline(monkeypatch, vault_tmp):
+    """Critério 3: sem NVIDIA_API_KEY, arranque rápido e barra mostra offline."""
+    import time
+    import chat
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    barras = []
+    ui = preparar_main(monkeypatch, vault_tmp, ["ola", "sair"])
+    original = ui.atualizar_barra
+    ui.atualizar_barra = lambda t: (barras.append(t), original(t))
+    inicio = time.monotonic()
+    chat.main()
+    duracao = time.monotonic() - inicio
+    assert duracao < 0.5  # arranque ≈ 0,3 s (sem rede, sem chave)
+    assert "● Sem ligação ao modelo" in barras[0]
+    assert "● Sem ligação ao modelo" in ui.barra
+
+
 def test_arranque_sem_rede_e_verificacao_unica_na_primeira_mensagem(monkeypatch, vault_tmp):
     import chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
