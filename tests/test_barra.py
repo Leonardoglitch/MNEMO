@@ -38,7 +38,7 @@ def test_abreviar_modelo_e_tokens():
 def test_fallback_cp1252():
     assert barra_orcamento(1400, 2000, "cp1252") == "####.."
     assert separador_linha(5, "cp1252") == "-----"
-    assert formatar_boas_vindas("vault-teste", RESUMO, OFFLINE, "cp1252")[2].startswith("• Offline")
+    assert len(formatar_boas_vindas("vault-teste", RESUMO, OFFLINE, "cp1252")) == 2
     assert "* " in formatar_barra_turno(MetricaTurno(MODELO, em_curso=True), "cp1252")
 
 
@@ -49,12 +49,12 @@ def test_barra_orcamento_e_separador():
     assert separador_linha(4) == "────"
 
 
-def test_boas_vindas_tres_linhas():
+def test_boas_vindas_duas_linhas_sem_estado():
     linhas = formatar_boas_vindas("vault-teste", RESUMO, OFFLINE)
-    assert len(linhas) == 3
+    assert len(linhas) == 2
     assert "Welcome to MNEMO — vault-teste · 9 notas · 15 tr. · main:24" == linhas[0]
     assert "Type your message or /help for commands." == linhas[1]
-    assert "● Offline — NVIDIA degradada (HTTP 400) · /online" == linhas[2]
+    assert "Offline" not in linhas[0] + linhas[1]
     assert all(len(l) <= 60 for l in linhas)
 
 

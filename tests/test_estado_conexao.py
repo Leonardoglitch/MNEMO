@@ -258,6 +258,108 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
     assert "● Online" in ui_stub.barra
 
 
+def test_offline_forcado_nunca_reativa_online(monkeypatch, tmp_path):
+    """Mesmo com LLM e embeddings disponíveis, --offline mantém ● Offline."""
+    import sys
+    from contextlib import nullcontext
+    import numpy as np
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    vault = tmp_path / "vault"
+    (vault / "notas" / "projetos").mkdir(parents=True)
+    (vault / ".vault").mkdir()
+    (vault / ".vault" / "config.json").write_text(
+        '{"versao": 1, "todas_as_pastas": false, "pastas_permitidas": ["projetos"]}',
+        encoding="utf-8",
+    )
+
+    chamadas_rede = {"n": 0}
+
+    def _health(self):
+        chamadas_rede["n"] += 1
+        return True, None
+
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", _health)
+    monkeypatch.setattr(
+        ClienteNVIDIA,
+        "conversar",
+        lambda self, mensagens, ferramentas=None, stream=False: (
+            {"role": "assistant", "content": "Olá!"},
+            {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        ),
+    )
+
+    def _embed(self, textos, input_type="passage", dimensions=None):
+        chamadas_rede["n"] += 1
+        return np.array([0.02] * 2048, dtype=np.float32).reshape(1, 2048)
+
+    monkeypatch.setattr(NvidiaEmbeddings, "embed", _embed)
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    monkeypatch.setattr(
+        sys, "argv",
+        ["chat.py", "--vault", str(vault), "--theme", "dark", "--no-mascote", "--offline"],
+    )
+
+    class SessionFalsa:
+        def __init__(self, respostas):
+            self.respostas = list(respostas)
+
+        def prompt(self, texto=""):
+            return self.respostas.pop(0)
+
+    class UIStub:
+        def __init__(self):
+            self.console = Console(file=io.StringIO(), width=100, force_terminal=False)
+            self.saidas = []
+            self._session = SessionFalsa(["/online", "ola", "sair"])
+
+        @property
+        def session(self):
+            return self._session
+
+        def update_completer(self, root):
+            pass
+
+        def welcome(self, vault, model, estado=None, resumo=None):
+            self.saidas.append(("welcome", estado.online if estado else None))
+
+        def mostrar_estado(self, estado, detalhe=None):
+            self.saidas.append(("estado", estado.online))
+
+        def show_status(self, *args, **kwargs):
+            pass
+
+        def prompt(self, texto=None):
+            return self._session.prompt(texto or "")
+
+        def atualizar_barra(self, texto):
+            self.barra = texto
+
+        def thinking(self, detalhe=None):
+            return nullcontext()
+
+        def print_response(self, texto):
+            self.saidas.append(("resposta", texto))
+
+        def confirm(self, *args, **kwargs):
+            return True
+
+    import chat
+    ui_stub = UIStub()
+    monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
+    monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark"})))
+    monkeypatch.setattr(chat, "_salvar_historico", lambda *a, **k: None)
+
+    chat.main()
+
+    assert chamadas_rede["n"] == 0  # nenhuma chamada à NVIDIA
+    assert ui_stub.saidas[0] == ("welcome", False)
+    assert not any(s == ("estado", True) for s in ui_stub.saidas)
+    assert "● Offline" in ui_stub.barra
+
+
 def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
     from config import Config
 
@@ -271,7 +373,7 @@ def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
     assert Config().validate(str(tmp_path)) == []
 
 
-def test_welcome_barra_hermes_sem_dica():
+def test_welcome_barra_hermes_estatica_sem_estado():
     from mnemo.estado import ResumoPainel
 
     buf = io.StringIO()
@@ -298,7 +400,7 @@ def test_welcome_barra_hermes_sem_dica():
     # Barra aberta de 3 linhas + separador, sem caixa fechada
     assert "Welcome to MNEMO — vault-teste · 9 notas · 15 tr. · main:24" in texto
     assert "Type your message or /help for commands." in texto
-    assert "● Offline — NVIDIA degradada (HTTP 400) · /online" in texto
+    assert "● Offline" not in texto  # Opção A: estado só na barra inferior
     assert "───" in texto
     assert "┌" not in texto and "│" not in texto
     # Secção 6 (Dica) ausente

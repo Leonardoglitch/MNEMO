@@ -74,12 +74,14 @@ def separador_linha(largura: int, encoding: str = "utf-8") -> str:
 def formatar_boas_vindas(
     vault: str,
     resumo: ResumoPainel,
-    estado: Optional[EstadoConexao],
+    estado: Optional[EstadoConexao] = None,
     encoding: str = "utf-8",
 ) -> list[str]:
-    """As 3 linhas da barra de boas-vindas (sem caixa fechada)."""
-    glifo = bolinha(encoding)
+    """As 2 linhas estáticas da barra de boas-vindas (sem caixa, sem estado).
 
+    O estado online/offline tem uma única casa: a barra inferior do prompt,
+    atualizada pela função central de estado do chat.
+    """
     pecas = [vault]
     if resumo.notas:
         pecas.append(f"{resumo.notas} notas")
@@ -89,16 +91,7 @@ def formatar_boas_vindas(
         pecas.append(f"{resumo.git_branch}:{resumo.git_commits}")
     linha1 = "Welcome to MNEMO — " + " · ".join(pecas)
     linha2 = "Type your message or /help for commands."
-    if estado is not None and not estado.online:
-        motivo = estado.motivo or "modo local ativo"
-        if "DEGRADED" in motivo or "HTTP Error 400" in motivo or "tentativas" in motivo:
-            motivo = "NVIDIA degradada (HTTP 400)"
-        elif "Falta NVIDIA_API_KEY" in motivo:
-            motivo = "sem NVIDIA_API_KEY"
-        linha3 = f"{glifo} Offline — {motivo} · /online"
-    else:
-        linha3 = f"{glifo} Online — API NVIDIA operacional"
-    return [linha1, linha2, linha3]
+    return [linha1, linha2]
 
 
 def formatar_barra_inicial(

@@ -206,22 +206,23 @@ def construir_memoria(
 def inicializar_embeddings(
     config: Config,
     ao_mudar_estado: Optional[Callable[[bool, Optional[str]], None]] = None,
+    ao_mudar_config: Optional[Callable[[str, int], None]] = None,
 ) -> AutoEmbeddings:
     """Cria o provider adaptativo de embeddings (NVIDIA ↔ local).
 
     A NVIDIA pode devolver HTTP 400 ``DEGRADED function cannot be invoked``
     temporariamente; nesse caso usa ``FakeEmbeddings`` locais e mantém a
-    capacidade de voltar a online assim que o serviço recuperar.
+    capacidade de voltar a online assim que o serviço recuperar. Se
+    ``offline_forcado`` estiver ativo, não faz qualquer chamada de rede.
     """
     embed_model = config.get("NVIDIA_EMBED_MODEL") or "nvidia/nemotron-3.5-embed-1b"
-    provider = AutoEmbeddings(
+    return AutoEmbeddings(
         modelo=embed_model,
         dim=int(config.get("dim_embeddings", 512)),
         ao_mudar_estado=ao_mudar_estado,
+        ao_mudar_config=ao_mudar_config,
+        forcado_local=bool(config.get("offline_forcado", False)),
     )
-    if config.get("offline_forcado", False):
-        provider.forcar_local()
-    return provider
 
 
 def carregar_env(caminho: str = ".env") -> None:
@@ -463,11 +464,6 @@ def main() -> None:
             health_error = "modo local forçado"
 
         nome_modelo = cliente.modelo if cliente is not None else "(local)"
-        estado = EstadoConexao(
-            llm_ok=llm_ok,
-            embeddings_ok=False,
-            motivo=health_error if not llm_ok else None,
-        )
         bem_vindo_mostrado = False
         memoria_auto = config.get("memoria_auto", True)
         retain: Optional[Retain] = None
@@ -475,89 +471,102 @@ def main() -> None:
         reflect: Optional[Reflect] = None
         provider: Optional[AutoEmbeddings] = None
         indice = None
-
         resumo = ResumoPainel()
-
-        def atualizar_barra_estado() -> None:
-            ui.atualizar_barra(
-                formatar_barra_inicial(
-                    estado,
-                    resumo,
-                    nome_modelo,
-                    vault=vault.armazenamento.perms.raiz.name,
-                )
-            )
-
-        def reavaliar_estado_apos_turno() -> None:
-            """Após uma resposta OK do LLM, reavalia o estado e tenta reconectar embeddings."""
-            nonlocal estado, llm_ok, health_error
-            estado_anterior = estado
-            llm_ok = True
-            health_error = None
-            emb_ok = estado.embeddings_ok
-            if provider is not None and not offline_forcado and not emb_ok:
-                emb_ok = provider.reativar()
-                if emb_ok:
-                    reconstruir_memoria_se_ativa()
-            estado = EstadoConexao(
-                llm_ok=True,
-                embeddings_ok=emb_ok and not offline_forcado,
-                motivo=None if (emb_ok and not offline_forcado) else (provider.motivo if provider is not None else None),
-            )
-            if estado.online != estado_anterior.online:
-                ui.mostrar_estado(estado)
-            atualizar_barra_estado()
+        estado = EstadoConexao(llm_ok=False, embeddings_ok=False, motivo="modo local forçado" if offline_forcado else None)
 
         def reconstruir_memoria_se_ativa() -> None:
             nonlocal indice, retain, recall, reflect
             if memoria_auto and provider is not None:
                 indice, retain, recall, reflect = construir_memoria(vault, config, provider)
 
-        def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
-            nonlocal estado
-            estado = estado.com(
-                embeddings_ok=emb_online,
-                motivo=motivo if not emb_online else (health_error if not llm_ok else None),
+        def definir_estado(
+            llm_ok_novo: Optional[bool] = None,
+            emb_ok_novo: Optional[bool] = None,
+            motivo_novo: Optional[str] = None,
+        ) -> EstadoConexao:
+            """Única função que altera o estado do sistema e sincroniza a barra.
+
+            Nunca permite online quando ``offline_forcado`` está ativo.
+            """
+            nonlocal estado, llm_ok, health_error
+            anterior = estado
+            if offline_forcado:
+                llm_ok = False
+                health_error = "modo local forçado"
+                estado = EstadoConexao(
+                    llm_ok=False,
+                    embeddings_ok=False,
+                    motivo="modo local forçado",
+                    ultima_verificacao=time.monotonic(),
+                )
+            else:
+                llm_novo = estado.llm_ok if llm_ok_novo is None else llm_ok_novo
+                emb_novo = estado.embeddings_ok if emb_ok_novo is None else emb_ok_novo
+                motivo = motivo_novo if not (llm_novo and emb_novo) else None
+                llm_ok = llm_novo
+                estado = EstadoConexao(
+                    llm_ok=llm_novo,
+                    embeddings_ok=emb_novo,
+                    motivo=motivo,
+                    ultima_verificacao=time.monotonic(),
+                )
+            ui.atualizar_barra(
+                formatar_barra_inicial(
+                    estado, resumo, nome_modelo,
+                    vault=vault.armazenamento.perms.raiz.name,
+                )
             )
+            if bem_vindo_mostrado and estado.online != anterior.online:
+                ui.mostrar_estado(estado)
+            return estado
+
+        def avaliar_estado(confirmar_llm: bool = True) -> EstadoConexao:
+            """Avalia LLM + embeddings e actualiza o estado via definir_estado."""
+            nonlocal health_error
+            if offline_forcado:
+                return definir_estado()
+            llm_novo = estado.llm_ok
+            if confirmar_llm and cliente is not None:
+                llm_novo, health_error = cliente.health_check()
+            emb_novo = estado.embeddings_ok
+            if provider is not None:
+                if emb_novo:
+                    # Já online: confirma que a API ainda responde ao embutir
+                    try:
+                        provider.embed(["teste"])
+                    except Exception:
+                        emb_novo = False
+                elif llm_novo:
+                    emb_novo = provider.reativar()
+            motivo = None
+            if not llm_novo:
+                motivo = health_error or "API NVIDIA indisponível"
+            elif not emb_novo and provider is not None:
+                motivo = provider.motivo
+            return definir_estado(llm_novo, emb_novo, motivo)
+
+        def ao_mudar_embeddings(emb_online: bool, motivo: Optional[str]) -> None:
+            definir_estado(emb_ok_novo=emb_online, motivo_novo=motivo if not emb_online else None)
             if bem_vindo_mostrado:
                 reconstruir_memoria_se_ativa()
-                atualizar_barra_estado()
-                ui.mostrar_estado(estado, detalhe=motivo if not emb_online else None)
 
         mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
-        # Mapa índice -> caminho dos últimos rascunhos criados (/memorizar, /refletir),
-        # para permitir /confirmar 1 ou /rejeitar 2.
         rascunhos_por_indice: Dict[str, str] = {}
-
-        # Contador de tokens (reset a cada conversa)
         token_counter = TokenCounter()
 
-        # Inicializa subsistema de memória (Retain/Recall/Reflect) antes do painel,
-        # para que a bolinha reflita já o estado real do arranque.
+        # Inicializa subsistema de memória (Retain/Recall/Reflect) antes do painel
         if memoria_auto:
-            provider = inicializar_embeddings(config, ao_mudar_estado=ao_mudar_embeddings)
-            motivo_final = None
-            if offline_forcado:
-                motivo_final = "modo local forçado"
-            elif not llm_ok:
-                motivo_final = health_error or "API NVIDIA indisponível"
-            elif not provider.online:
-                motivo_final = provider.motivo
-            estado = EstadoConexao(
-                llm_ok=llm_ok,
-                embeddings_ok=provider.online and not offline_forcado,
-                motivo=motivo_final,
+            provider = inicializar_embeddings(
+                config,
+                ao_mudar_estado=ao_mudar_embeddings,
+                ao_mudar_config=lambda _m, _d: reconstruir_memoria_se_ativa() if bem_vindo_mostrado else None,
             )
+            definir_estado(llm_ok, provider.online, provider.motivo if not provider.online else health_error)
             indice, retain, recall, reflect = construir_memoria(vault, config, provider)
             ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
-            if not llm_ok:
-                estado = EstadoConexao(
-                    llm_ok=False,
-                    embeddings_ok=False,
-                    motivo=health_error or "API NVIDIA indisponível",
-                )
+            definir_estado(llm_ok, False, health_error)
 
         # Inicializa GitLikeStore para versionamento temporal (sempre ativo se houver vault)
         git_store = GitLikeStore(vault.armazenamento.perms.raiz)
@@ -572,7 +581,7 @@ def main() -> None:
 
         resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
         ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
-        atualizar_barra_estado()
+        definir_estado()
         bem_vindo_mostrado = True
 
         # Título da conversa (extraído da 1.ª pergunta do utilizador)
@@ -808,33 +817,17 @@ def main() -> None:
                 continue
 
             if texto == "/offline":
-                if provider is not None and provider.online:
+                if provider is not None:
                     provider.forcar_local()
-                    reconstruir_memoria_se_ativa()
-                estado = estado.com(embeddings_ok=False, motivo="modo local forçado")
-                atualizar_barra_estado()
-                ui.mostrar_estado(estado, detalhe="modo local forçado")
+                definir_estado(False, False, "modo local forçado")
+                reconstruir_memoria_se_ativa()
                 continue
 
             if texto == "/online":
                 modelo_antes = provider.modelo if provider is not None else None
-                emb_ok = provider.reativar() if provider is not None else False
-                llm_novo = False
-                detalhe: Optional[str] = None
-                if not offline_forcado and cliente is not None:
-                    llm_novo, err_llm = cliente.health_check()
-                    if not llm_novo:
-                        detalhe = err_llm
-                if not emb_ok and provider is not None:
-                    detalhe = detalhe or provider.motivo
+                avaliar_estado()
                 if provider is not None and provider.modelo != modelo_antes:
                     reconstruir_memoria_se_ativa()
-                estado = EstadoConexao(
-                    llm_ok=llm_novo and not offline_forcado,
-                    embeddings_ok=emb_ok and not offline_forcado,
-                    motivo=None if (llm_novo and emb_ok and not offline_forcado) else (detalhe or "modo local forçado"),
-                )
-                atualizar_barra_estado()
                 ui.mostrar_estado(estado, detalhe=estado.motivo)
                 continue
 
@@ -1814,8 +1807,9 @@ def main() -> None:
                     mensagens.pop()
                     continue
                 ui.print_response(resposta_texto)
-                # O LLM respondeu -> reavalia estado (e tenta reconectar embeddings)
-                reavaliar_estado_apos_turno()
+                # O LLM respondeu -> estado central avalia LLM=True e reconecta embeddings
+                definir_estado(llm_ok_novo=True)
+                avaliar_estado(confirmar_llm=False)
                 # Atualiza a barra inferior com os tokens reais do turno
                 if config.get("show_tokens"):
                     metrica = _replace(
@@ -1850,9 +1844,7 @@ def main() -> None:
                 # O loop principal vai tratar na próxima iteração
                 continue
             except ErroModeloNVIDIA as e:
-                estado = estado.com(llm_ok=False, motivo=str(e))
-                atualizar_barra_estado()
-                ui.mostrar_estado(estado, detalhe=str(e))
+                definir_estado(llm_ok_novo=False, motivo_novo=str(e))
                 mensagens.pop()
                 continue
 
