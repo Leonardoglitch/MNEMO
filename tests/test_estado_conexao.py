@@ -273,9 +273,9 @@ def test_estado_muda_para_online_apos_resposta_llm(monkeypatch, tmp_path):
     chat.main()
 
     assert ui_stub.saidas[0] == ("welcome", False)
-    assert ("estado", True) in ui_stub.saidas
     assert ("resposta", "Olá!") in ui_stub.saidas
-    assert "● Online" in ui_stub.barra
+    # conversar() respondeu (resposta_ok), embeddings ainda em baixo -> Pesquisa só por texto
+    assert "● Pesquisa só por texto" in ui_stub.barra
 
 
 def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):

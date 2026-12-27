@@ -471,6 +471,7 @@ def main() -> None:
         provider: Optional[AutoEmbeddings] = None
         indice = None
         resumo = ResumoPainel()
+        ultima_verificacao = 0.0
         estado = EstadoConexao(
             llm_ok=False,
             embeddings_ok=False,
@@ -507,11 +508,20 @@ def main() -> None:
                 ui.mostrar_estado(estado)
             return estado
 
-        def avaliar_estado(confirmar_llm: bool = True) -> EstadoConexao:
-            """Uma única verificação (sem loop) de LLM + embeddings, com timeout curto."""
-            nonlocal health_error
+        def avaliar_estado(confirmar_llm: bool = True, forcar: bool = False) -> EstadoConexao:
+            """Uma única verificação de LLM + embeddings, respeitando o intervalo mínimo."""
+            nonlocal health_error, ultima_verificacao
             if offline_forcado:
                 return definir_estado("offline")
+            intervalo = int(config.get("intervalo_reconexao_s", 300))
+            if (
+                not forcar
+                and not estado.por_verificar
+                and not estado.online
+                and time.monotonic() - ultima_verificacao < intervalo
+            ):
+                return estado  # ainda dentro do intervalo: nenhum pedido
+            ultima_verificacao = time.monotonic()
             llm_novo = estado.llm_ok
             if confirmar_llm and cliente is not None:
                 llm_novo, health_error = cliente.health_check(
@@ -819,7 +829,7 @@ def main() -> None:
                 modelo_antes = provider.modelo if provider is not None else None
                 if provider is not None:
                     provider.reativar()
-                avaliar_estado(confirmar_llm=True)
+                avaliar_estado(confirmar_llm=True, forcar=True)
                 if provider is not None and provider.modelo != modelo_antes:
                     reconstruir_memoria_se_ativa()
                 ui.mostrar_estado(estado, detalhe=estado.motivo)

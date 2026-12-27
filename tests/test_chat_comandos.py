@@ -112,6 +112,53 @@ def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
     assert ui.erros == []
 
 
+def test_intervalo_reconexao_300s_e_online_imediato(monkeypatch, vault_tmp):
+    import chat
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    health = {"n": 0}
+
+    def _health(self, timeout=None):
+        health["n"] += 1
+        return False, "sem rede"
+
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", _health)
+    monkeypatch.setattr(
+        NvidiaEmbeddings, "embed",
+        lambda self, *a, **k: (_ for _ in ()).throw(
+            __import__("mnemo.modelo_nvidia", fromlist=["ErroModeloNVIDIA"]).ErroModeloNVIDIA("sem rede")
+        ),
+    )
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark", "intervalo_reconexao_s": 300})))
+
+    ui = preparar_main(monkeypatch, vault_tmp, ["ola", "segunda", "/online", "terceira"])
+    chat.main()
+    # 1ª mensagem: 1 verificação; 2ª: bloqueada pelo intervalo; /online: força 2ª verificação
+    assert health["n"] == 2
+
+
+def test_sem_threads_em_segundo_plano(monkeypatch, vault_tmp):
+    import threading
+    import chat
+    from mnemo.modelo_nvidia import ClienteNVIDIA
+    from mnemo.memoria.embeddings import NvidiaEmbeddings
+
+    antes = threading.active_count()
+    monkeypatch.setattr(ClienteNVIDIA, "health_check", lambda self, timeout=None: (False, "offline"))
+    monkeypatch.setattr(
+        NvidiaEmbeddings, "embed",
+        lambda self, *a, **k: (_ for _ in ()).throw(
+            __import__("mnemo.modelo_nvidia", fromlist=["ErroModeloNVIDIA"]).ErroModeloNVIDIA("offline")
+        ),
+    )
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-teste-falso")
+    preparar_main(monkeypatch, vault_tmp, ["sair"])
+    chat.main()
+    assert threading.active_count() <= antes
+
+
 def test_arranque_sem_rede_e_verificacao_unica_na_primeira_mensagem(monkeypatch, vault_tmp):
     import chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
