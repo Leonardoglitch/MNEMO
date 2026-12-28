@@ -33,14 +33,17 @@ graph TD
 
 ```
 MNEMO/
-├── mnemo/              # pacote Python
+├── src/mnemo/          # pacote Python (layout src)
 │   ├── __init__.py
+│   ├── api/            # API FastAPI (app.py)
+│   ├── cli/            # CLI interativo (app.py, ui.py)
 │   ├── agentes/        # agentes autónomos e especializados
 │   ├── colaborativo/   # fluxos colaborativos / multi-utilizador
 │   ├── memoria/        # subsistema Retain / Recall / Reflect
 │   ├── temporal/       # git-like, branching, time-travel, diff semântico
 │   ├── armazenamento.py
 │   ├── barra.py        # barra de estado do chat
+│   ├── config.py       # Config persistente (~/.mnemo/config.json)
 │   ├── estado.py       # estado da ligação e resumo do painel
 │   ├── ferramentas.py
 │   ├── indexador.py
@@ -48,11 +51,7 @@ MNEMO/
 │   └── permissoes.py
 ├── tests/              # 402 testes pytest (401 passed, 1 skipped)
 ├── vault-teste/        # vault de demonstração (commit-safe)
-├── api_memoria.py      # API FastAPI (memória, temporal, agentes)
-├── chat.py             # CLI interativo
-├── chat_ui.py          # UI (rich + prompt_toolkit)
-├── config.py           # Config persistente (~/.mnemo/config.json)
-├── pyproject.toml      # dependências (rich, prompt_toolkit)
+├── pyproject.toml      # dependências e entrypoints (mnemo, mnemo-api)
 ├── .env.example        # template de variáveis
 └── .gitignore
 ```
@@ -102,7 +101,7 @@ Por omissão, a API usa `vault-teste` e escuta apenas em `127.0.0.1`. Para escol
 
 ```bash
 export MNEMO_VAULT="$HOME/meu-vault"
-uvicorn api_memoria:app --host 127.0.0.1 --port 8000
+uvicorn mnemo.api.app:app --host 127.0.0.1 --port 8000
 curl http://127.0.0.1:8000/health
 curl -X POST 'http://127.0.0.1:8000/memoria/retain/vault?sync=true'
 curl --get --data-urlencode 'consulta=plano do projeto' http://127.0.0.1:8000/memoria/recall
@@ -135,7 +134,7 @@ export MNEMO_AGENT_ROOT="$HOME/meu-projeto"   # Windows: setx MNEMO_AGENT_ROOT "
 ### Opção 1: Vault de Demonstração (rápido)
 ```bash
 # Usa o vault-teste/ já incluído no repo
-python chat.py --vault vault-teste
+mnemo --vault vault-teste
 ```
 
 ### Opção 2: Criar Vault Novo (recomendado)
@@ -171,7 +170,7 @@ print('Vault criado em:', vault)
 "
 
 # 2. Inicia o chat
-python chat.py --vault ~/meu-vault
+mnemo --vault ~/meu-vault
 ```
 
 ### Opção 3: Vault Mínimo (manual)
@@ -187,7 +186,7 @@ cat > ~/meu-vault/.vault/config.json << 'EOF'
 }
 EOF
 
-python chat.py --vault ~/meu-vault
+mnemo --vault ~/meu-vault
 ```
 
 ### Estrutura Criada
@@ -210,10 +209,10 @@ meu-vault/
 ### Salvando Configuração como Padrão
 ```bash
 # Após criar o vault, define como padrão
-python chat.py --vault ~/meu-vault --save-config
+mnemo --vault ~/meu-vault --save-config
 
 # Da próxima vez, basta:
-python chat.py
+mnemo
 ```
 
 ## Testes
@@ -292,16 +291,16 @@ tests/
 python -c "from mnemo import Permissoes, Indexador; i=Indexador(Permissoes('vault-teste')); print(i.reindexar_tudo())"
 
 # Chat interativo (modelo padrão)
-python chat.py --vault vault-teste
+mnemo --vault vault-teste
 
 # Chat com modelo específico via CLI
-python chat.py --vault vault-teste --modelo nvidia/nemotron-3-ultra
+mnemo --vault vault-teste --modelo nvidia/nemotron-3-ultra
 
 # Definir vault/modelo padrão e gravar config
-python chat.py --vault vault-teste --modelo nvidia/nemotron-3-ultra --save-config
+mnemo --vault vault-teste --modelo nvidia/nemotron-3-ultra --save-config
 
 # A partir daí basta:
-python chat.py
+mnemo
 ```
 
 ### Comandos REPL
@@ -346,7 +345,7 @@ python chat.py
 - `dark` — fundo escuro
 - `light` — fundo claro
 
-Definir via CLI: `python chat.py --theme dark` ou no REPL: `/config theme dark`.
+Definir via CLI: `mnemo --theme dark` ou no REPL: `/config theme dark`.
 
 ### Saída com Ctrl+C (SIGINT/SIGTERM)
 
