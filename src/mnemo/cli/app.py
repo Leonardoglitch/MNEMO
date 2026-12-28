@@ -254,7 +254,9 @@ def carregar_env(caminho: str = ".env") -> None:
     variáveis de ambiente existentes (não usa setdefault).
     """
     if not Path(caminho).is_absolute():
-        caminho = str(Path(__file__).parent / caminho)
+        cwd_env = Path.cwd() / caminho
+        raiz_env = Path(__file__).resolve().parents[3] / caminho
+        caminho = str(cwd_env if cwd_env.is_file() else raiz_env)
     try:
         with open(caminho, encoding="utf-8-sig") as f:  # utf-8-sig remove BOM automaticamente
             for linha in f:
