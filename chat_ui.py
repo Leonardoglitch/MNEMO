@@ -19,7 +19,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.completion import WordCompleter, Completer, Completion
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.application import Application
-from prompt_toolkit.layout import Layout, Window
+from prompt_toolkit.layout import Layout, Window, HSplit
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.styles import Style
@@ -268,7 +268,7 @@ class ChatUI:
 
         # `message` aceita StyleAndTextTuples -> seta destacada antes do input.
         # `bottom_toolbar` é renderizado pelo prompt_toolkit abaixo do input,
-        # refletindo sempre o valor atual de self._barra_texto (sem reconstruir o Layout).
+        # refletindo sempre o valor atual de self._barra_texto.
         self._session = PromptSession(
             history=FileHistory(str(Path.home() / ".mnemo" / "chat_history")),
             completer=completer,
@@ -278,15 +278,25 @@ class ChatUI:
             bottom_toolbar=lambda: [("class:barra", self._barra_texto)],
             style=Style.from_dict({
                 "prompt-arrow": cor_seta,
-                # O default do prompt_toolkit inverte as cores do bottom_toolbar
-                # (fundo claro); forçamos o fundo normal do terminal (preto) e
-                # o texto na cor padrão, sem reverse.
-                "bottom-toolbar": "bg:#000000 noreverse",
-                "bottom-toolbar.text": "fg:default bg:#000000 noreverse",
-                "barra": "fg:default bg:#000000 noreverse",
-                "separador": "",
+                # Herda o fundo real do terminal (sem #000000 forçado, sem reverse)
+                "bottom-toolbar": "bg:default noreverse",
+                "bottom-toolbar.text": "fg:default bg:default noreverse",
+                "barra": "fg:default bg:default noreverse",
+                "separador": "fg:default bg:default noreverse",
             }),
         )
+        # Insere uma linha separadora entre o prompt e a barra de estado,
+        # preservando o BufferControl ativo e todos os menus de autocomplete.
+        container = self._session.layout.container
+        if isinstance(container, HSplit):
+            separador_window = Window(
+                FormattedTextControl(lambda: [("class:separador", sep)]),
+                height=1,
+            )
+            children = list(container.children)
+            # Antes do bottom_toolbar (último filho)
+            children.insert(max(0, len(children) - 1), separador_window)
+            container.children = children
         self._completer = completer
 
     def update_completer(self, vault_root: str) -> None:

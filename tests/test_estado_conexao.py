@@ -428,6 +428,34 @@ def test_welcome_barra_hermes_estatica_sem_estado():
     assert "funcionam sem a NVIDIA" not in texto
 
 
+def test_layout_tem_separador_abaixo_do_prompt_e_fundo_default(monkeypatch):
+    from prompt_toolkit.input import DummyInput
+    from prompt_toolkit.layout import HSplit, Window
+    from prompt_toolkit.output import DummyOutput
+    import chat_ui
+
+    original = chat_ui.PromptSession
+
+    class PromptSemTTY(original):
+        def __init__(self, *args, **kwargs):
+            kwargs["output"] = DummyOutput()
+            kwargs["input"] = DummyInput()
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(chat_ui, "PromptSession", PromptSemTTY)
+    ui = ChatUI(Config({"theme": "dark"}))
+    ui._setup_prompt_session()
+    container = ui.session.layout.container
+    assert isinstance(container, HSplit)
+    # Separador logo antes do bottom_toolbar (último filho)
+    assert isinstance(container.children[-2], Window)
+    assert ui.session.layout.current_control is not None
+    attrs = ui.session.style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.bgcolor == "default"
+    assert attrs.reverse is False
+    assert "000000" not in str(ui.session.style.style_rules)
+
+
 def test_atualizar_barra_sem_tty():
     ui = ChatUI(Config({"theme": "dark"}))
     ui.atualizar_barra("● Offline · vault-teste")
