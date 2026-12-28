@@ -389,18 +389,18 @@ class ChatUI:
         self,
         detalhe: Optional[str] = None,
         ao_repetir: Optional[Callable[[int, int, float], None]] = None,
-    ) -> Generator[None, None, None]:
+    ) -> Generator[Optional[Callable[[int, int, float], None]], None, None]:
         mensagem = f"[info]{detalhe}[/info]" if detalhe else "[info]A pensar...[/info]"
         with Status(mensagem, console=self.console, spinner="dots") as status:
-            if ao_repetir is not None:
-                callback = ao_repetir
+            if ao_repetir is None:
+                yield None
+                return
+            callback = ao_repetir
 
-                def _ao_repetir(n: int, m: int, espera: float) -> None:
-                    status.update(f"[warning]A tentar de novo ({n}/{m})… Ctrl+C cancela[/warning]")
-                    callback(n, m, espera)
+            def _ao_repetir(n: int, m: int, espera: float) -> None:
+                status.update(f"[warning]A tentar de novo ({n}/{m})… Ctrl+C cancela[/warning]")
+                callback(n, m, espera)
 
-            else:
-                _ao_repetir = None
             yield _ao_repetir
 
     def print_streaming(self, generator: Generator[Dict[str, Any], None, None]) -> str:
