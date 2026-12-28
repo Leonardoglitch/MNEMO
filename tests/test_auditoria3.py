@@ -9,7 +9,7 @@ from typing import Any, Dict
 import pytest
 from fastapi.testclient import TestClient
 
-from api_memoria import Servicos, construir_servicos, criar_app
+from mnemo.api.app import Servicos, construir_servicos, criar_app
 from mnemo.agentes.especializados.refactor import RefactorAgent
 from mnemo.agentes.especializados.base import SpecializedAgentConfig
 from mnemo.memoria import FakeEmbeddings

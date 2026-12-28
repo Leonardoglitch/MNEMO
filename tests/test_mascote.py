@@ -6,8 +6,8 @@ import pytest
 from rich.console import Console
 from rich.theme import Theme
 
-from chat_ui import ChatUI
-from config import Config
+from mnemo.cli.ui import ChatUI
+from mnemo.config import Config
 from mnemo.mascote import (
     ESTILOS_MASCOTE,
     MASCOTE,

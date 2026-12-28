@@ -8,7 +8,7 @@ import urllib.request
 
 import pytest
 
-from config import Config
+from mnemo.config import Config
 from test_chat_comandos import preparar_main
 
 
@@ -77,8 +77,7 @@ def buraco_negro(monkeypatch):
 
 
 def test_arranque_e_saida_em_segundos_com_buraco_negro(monkeypatch, vault_tmp, buraco_negro):
-    import chat
-
+    import mnemo.cli.app as chat
     ui = preparar_main(monkeypatch, vault_tmp, [])
     ui.prompt = lambda *a, **k: "sair"
     inicio = time.monotonic()
@@ -88,7 +87,7 @@ def test_arranque_e_saida_em_segundos_com_buraco_negro(monkeypatch, vault_tmp, b
 
 
 def test_primeira_mensagem_respeita_timeout_verificacao(monkeypatch, vault_tmp, buraco_negro):
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
 
     # timeout_verificacao_s=3: health_check (2 s) + embeddings (1 s) <= 4 s no total

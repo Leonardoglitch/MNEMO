@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from chat_ui import ChatUI
-from config import Config
+from mnemo.cli.ui import ChatUI
+from mnemo.config import Config
 
 
 @pytest.fixture
@@ -377,7 +377,7 @@ class TestPathCompleter:
     """Testes para o PathCompleter."""
     
     def test_completa_pastas_raiz(self, vault_com_historico):
-        from chat_ui import PathCompleter
+        from mnemo.cli.ui import PathCompleter
         completer = PathCompleter(str(vault_com_historico), ["/teste"])
         
         # Simula documento vazio
@@ -392,7 +392,7 @@ class TestPathCompleter:
         assert "historico/" in textos
     
     def test_completa_arquivos_dentro_pasta(self, vault_com_historico):
-        from chat_ui import PathCompleter
+        from mnemo.cli.ui import PathCompleter
         completer = PathCompleter(str(vault_com_historico), ["/teste"])
         
         class MockDoc:

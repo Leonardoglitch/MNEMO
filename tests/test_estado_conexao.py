@@ -6,8 +6,8 @@ import pytest
 from rich.console import Console
 from rich.theme import Theme
 
-from chat_ui import ChatUI
-from config import Config
+from mnemo.cli.ui import ChatUI
+from mnemo.config import Config
 from mnemo.estado import EstadoConexao, formatar_estado, glifo_estado
 
 
@@ -169,7 +169,7 @@ def test_main_arranca_offline_sem_sair(monkeypatch, tmp_path):
         def confirm(self, *args, **kwargs):
             return True
 
-    import chat
+    import mnemo.cli.app as chat
     ui_stub = UIStub()
     monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
     monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
@@ -263,7 +263,7 @@ def test_estado_muda_para_online_apos_resposta_llm_e_embeddings(monkeypatch, tmp
         def confirm(self, *args, **kwargs):
             return True
 
-    import chat
+    import mnemo.cli.app as chat
     ui_stub = UIStub()
     monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
     monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
@@ -365,7 +365,7 @@ def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):
         def confirm(self, *args, **kwargs):
             return True
 
-    import chat
+    import mnemo.cli.app as chat
     ui_stub = UIStub()
     monkeypatch.setattr(chat, "ChatUI", lambda config: ui_stub)
     monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
@@ -381,7 +381,7 @@ def test_offline_forcado_so_reativa_com_online_explicito(monkeypatch, tmp_path):
 
 
 def test_config_validate_sem_chave_api(monkeypatch, tmp_path):
-    from config import Config
+    from mnemo.config import Config
 
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     (tmp_path / "notas" / "projetos").mkdir(parents=True)
@@ -433,8 +433,7 @@ def test_layout_tem_separador_abaixo_do_prompt_e_fundo_default(monkeypatch):
     from prompt_toolkit.input import DummyInput
     from prompt_toolkit.layout import HSplit, Window
     from prompt_toolkit.output import DummyOutput
-    import chat_ui
-
+    import mnemo.cli.ui as chat_ui
     original = chat_ui.PromptSession
 
     class PromptSemTTY(original):

@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterator, Tuple
 import pytest
 from fastapi.testclient import TestClient
 
-from api_memoria import construir_servicos, criar_app
+from mnemo.api.app import construir_servicos, criar_app
 from mnemo.memoria import FakeEmbeddings
 from mnemo.temporal import TimeTravel
 

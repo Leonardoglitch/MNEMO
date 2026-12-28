@@ -140,8 +140,8 @@ def test_mudanca_dimensao_nvidia_notifica_config(monkeypatch):
 
 def test_construir_memoria_com_indice_nvidia_2048_e_fallback_local(monkeypatch, tmp_path):
     """Cenário real: índice NVIDIA/2048 existente + queda para local-fake-512/512."""
-    import chat
-    from config import Config
+    import mnemo.cli.app as chat
+    from mnemo.config import Config
     from mnemo import FerramentasVault
     from mnemo.memoria import definir_modelo_emb, verificar_modelo_emb
 

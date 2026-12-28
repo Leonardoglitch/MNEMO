@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-import chat
+import mnemo.cli.app as chat
 from mnemo import FerramentasVault
 
 
@@ -53,7 +53,7 @@ def chamada_ferramenta(id_, nome, argumentos):
 
 
 def test_fallback_embeddings_local_quando_nvidia_degrada(monkeypatch):
-    from config import Config
+    from mnemo.config import Config
     from mnemo.memoria import AutoEmbeddings
     from mnemo.modelo_nvidia import ErroModeloNVIDIA
 

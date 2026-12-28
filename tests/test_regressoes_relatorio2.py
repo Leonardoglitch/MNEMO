@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterator, List, Tuple
 import pytest
 from fastapi.testclient import TestClient
 
-from api_memoria import Servicos, construir_servicos, criar_app
+from mnemo.api.app import Servicos, construir_servicos, criar_app
 from mnemo.memoria import FakeEmbeddings
 from mnemo.tarefas import TaskManager
 

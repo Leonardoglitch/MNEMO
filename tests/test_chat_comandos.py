@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import pytest
 from rich.console import Console
 
-from config import Config
+from mnemo.config import Config
 
 
 class SessionFalsa:
@@ -80,7 +80,7 @@ def vault_tmp(tmp_path):
 
 
 def preparar_main(monkeypatch, vault_tmp, respostas, offline=False):
-    import chat
+    import mnemo.cli.app as chat
     ui = UIStub(respostas + ["sair"])
     argv = ["chat.py", "--vault", str(vault_tmp), "--theme", "dark", "--no-mascote"]
     if offline:
@@ -97,7 +97,7 @@ def preparar_main(monkeypatch, vault_tmp, respostas, offline=False):
     "/memoria stats", "/git branches", "/timeline", "/tag", "/tags", "/delete x",
 ])
 def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
     from mnemo.memoria.embeddings import NvidiaEmbeddings
 
@@ -113,7 +113,7 @@ def test_comandos_shlex_como_primeiro_comando(monkeypatch, vault_tmp, comando):
 
 
 def test_intervalo_reconexao_300s_e_online_imediato(monkeypatch, vault_tmp):
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
     from mnemo.memoria.embeddings import NvidiaEmbeddings
 
@@ -141,7 +141,7 @@ def test_intervalo_reconexao_300s_e_online_imediato(monkeypatch, vault_tmp):
 
 def test_sem_threads_em_segundo_plano(monkeypatch, vault_tmp):
     import threading
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
     from mnemo.memoria.embeddings import NvidiaEmbeddings
 
@@ -162,8 +162,7 @@ def test_sem_threads_em_segundo_plano(monkeypatch, vault_tmp):
 def test_arranque_sem_api_key_rapido_e_offline(monkeypatch, vault_tmp):
     """Critério 3: sem NVIDIA_API_KEY, arranque rápido e barra mostra offline."""
     import time
-    import chat
-
+    import mnemo.cli.app as chat
     monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     barras = []
     ui = preparar_main(monkeypatch, vault_tmp, ["ola", "sair"])
@@ -178,7 +177,7 @@ def test_arranque_sem_api_key_rapido_e_offline(monkeypatch, vault_tmp):
 
 
 def test_arranque_sem_rede_e_verificacao_unica_na_primeira_mensagem(monkeypatch, vault_tmp):
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
     from mnemo.memoria.embeddings import NvidiaEmbeddings
     import numpy as np
@@ -216,7 +215,7 @@ def test_arranque_sem_rede_e_verificacao_unica_na_primeira_mensagem(monkeypatch,
 
 
 def test_offline_forcado_sem_chamadas_rede_e_online_reativa(monkeypatch, vault_tmp):
-    import chat
+    import mnemo.cli.app as chat
     from mnemo.modelo_nvidia import ClienteNVIDIA
     from mnemo.memoria.embeddings import NvidiaEmbeddings
     import numpy as np
