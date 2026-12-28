@@ -36,7 +36,7 @@ def test_abreviar_modelo_e_tokens():
 
 def test_fallback_cp1252():
     assert separador_linha(5, "cp1252") == "-----"
-    assert len(formatar_boas_vindas("vault-teste", RESUMO, OFFLINE, "cp1252")) == 2
+    assert len(formatar_boas_vindas("vault-teste", RESUMO, OFFLINE, "cp1252")) == 6
     assert "* " in formatar_barra_turno(MetricaTurno(MODELO, em_curso=True), "cp1252")
     assert "• " in formatar_barra_inicial(OFFLINE, RESUMO, MODELO, vault="vault-teste", encoding="cp1252")
 
@@ -47,10 +47,10 @@ def test_separador():
 
 def test_boas_vindas_duas_linhas_sem_estado():
     linhas = formatar_boas_vindas("vault-teste", RESUMO, OFFLINE)
-    assert len(linhas) == 2
-    assert "Welcome to MNEMO — vault-teste · 9 notas · 15 tr. · main:24" == linhas[0]
-    assert "Type your message or /help for commands." == linhas[1]
-    assert "Offline" not in linhas[0] + linhas[1]
+    assert linhas[0] == "MNEMO · vault-teste (main:24)"
+    assert linhas[1] == "9 notas · 15 trechos · índice OK (260 KB)"
+    assert "Atalhos:" in linhas
+    assert "Offline" not in "\n".join(linhas)
     assert all(len(l) <= 60 for l in linhas)
 
 

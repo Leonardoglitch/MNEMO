@@ -118,7 +118,26 @@ def coletar_resumo_painel(
             str(p.relative_to(perms.notas))
             for p in perms.raizes_permitidas()
         ]
-        notas = sum(len(list((perms.notas / p).rglob("*.md"))) for p in pastas if (perms.notas / p).exists())
+        notas_files = [
+            f
+            for p in pastas
+            if (perms.notas / p).exists()
+            for f in (perms.notas / p).rglob("*.md")
+        ]
+        notas = len(notas_files)
+        agora = time.time()
+        recentes_list: list[str] = []
+        for f in sorted(notas_files, key=lambda x: x.stat().st_mtime, reverse=True)[:3]:
+            delta = max(0, int(agora - f.stat().st_mtime))
+            if delta < 3600:
+                idade = f"há {max(1, delta // 60)}m"
+            elif delta < 86400:
+                idade = f"há {delta // 3600}h"
+            elif delta < 172800:
+                idade = "ontem"
+            else:
+                idade = f"há {delta // 86400}d"
+            recentes_list.append(f"{f.name} ({idade})")
         con = vault.indexador.con
         trechos = int(con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0])
         index_path = perms.raiz / ".vault" / "index.db"
@@ -145,6 +164,7 @@ def coletar_resumo_painel(
             git_ativo=True,
             git_branch=branch,
             git_commits=commits,
+            recentes=tuple(recentes_list),
         )
     except Exception:
         return ResumoPainel()

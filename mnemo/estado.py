@@ -74,6 +74,7 @@ class ResumoPainel:
     git_ativo: bool = False
     git_branch: str = ""
     git_commits: int = 0
+    recentes: tuple[str, ...] = ()
 
     @property
     def tem_dados(self) -> bool:

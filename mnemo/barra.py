@@ -68,21 +68,38 @@ def formatar_boas_vindas(
     estado: Optional[EstadoConexao] = None,
     encoding: str = "utf-8",
 ) -> list[str]:
-    """As 2 linhas estáticas da barra de boas-vindas (sem caixa, sem estado).
+    """Painel compacto de boas-vindas ao lado do mascote (sem caixa, sem estado).
 
     O estado online/offline tem uma única casa: a barra inferior do prompt,
     atualizada pela função central de estado do chat.
     """
-    pecas = [vault]
-    if resumo.notas:
-        pecas.append(f"{resumo.notas} notas")
-    if resumo.trechos:
-        pecas.append(f"{resumo.trechos} tr.")
+    topo = f"MNEMO · {vault}"
     if resumo.git_ativo and resumo.git_branch:
-        pecas.append(f"{resumo.git_branch}:{resumo.git_commits}")
-    linha1 = "Welcome to MNEMO — " + " · ".join(pecas)
-    linha2 = "Type your message or /help for commands."
-    return [linha1, linha2]
+        topo += f" ({resumo.git_branch}:{resumo.git_commits})"
+
+    metricas: list[str] = []
+    if resumo.notas:
+        metricas.append(f"{resumo.notas} notas")
+    if resumo.trechos:
+        metricas.append(f"{resumo.trechos} trechos")
+    if resumo.fts_kb:
+        metricas.append(f"índice OK ({resumo.fts_kb} KB)")
+    linhas = [topo]
+    if metricas:
+        linhas.append(" · ".join(metricas))
+
+    if resumo.recentes:
+        glifo = bolinha(encoding)
+        linhas.append("")
+        linhas.append("Recentes:")
+        for item in resumo.recentes[:3]:
+            linhas.append(f"  {glifo} {item}")
+
+    linhas.append("")
+    linhas.append("Atalhos:")
+    linhas.append("  /buscar <texto>   /nova <título>   /status")
+    linhas.append("  /historico        /agentes         /help")
+    return linhas
 
 
 def formatar_barra_inicial(

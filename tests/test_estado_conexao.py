@@ -76,7 +76,7 @@ def test_welcome_sem_estado_no_topo():
         ui.welcome("vault-teste", "modelo", estado=estado, resumo=resumo)
         assert "Online" not in buf.getvalue()
         assert "Offline" not in buf.getvalue()
-        assert "Welcome to MNEMO" in buf.getvalue()
+        assert "MNEMO · vault-teste" in buf.getvalue()
 
 
 def test_welcome_cp1252_sem_erro():
@@ -417,9 +417,10 @@ def test_welcome_barra_hermes_estatica_sem_estado():
         resumo=resumo,
     )
     texto = buf.getvalue()
-    # Barra aberta de 3 linhas + separador, sem caixa fechada
-    assert "Welcome to MNEMO — vault-teste · 9 notas · 15 tr. · main:24" in texto
-    assert "Type your message or /help for commands." in texto
+    # Painel aberto com métricas, atalhos e separador, sem caixa fechada
+    assert "MNEMO · vault-teste (main:24)" in texto
+    assert "9 notas · 15 trechos · índice OK (260 KB)" in texto
+    assert "Atalhos:" in texto
     assert "● Offline" not in texto  # Opção A: estado só na barra inferior
     assert "───" in texto
     assert "┌" not in texto and "│" not in texto
