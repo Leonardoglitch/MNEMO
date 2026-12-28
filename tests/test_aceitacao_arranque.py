@@ -1,5 +1,6 @@
 """Critérios de aceitação: servidor 'buraco negro' e tempos de arranque."""
 
+import json
 import socket
 import threading
 import time

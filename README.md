@@ -33,7 +33,7 @@ MNEMO/
 │   ├── indexador.py
 │   ├── ferramentas.py
 │   └── modelo_nvidia.py
-├── tests/              # 111 testes pytest
+├── tests/              # 340 testes pytest
 ├── vault-teste/        # vault de demonstração (commit-safe)
 ├── chat.py             # CLI interativo
 ├── chat_ui.py          # UI (rich + prompt_toolkit)
