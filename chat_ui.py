@@ -259,7 +259,19 @@ class ChatUI:
         except Exception:
             pass
         seta = "❯" if suporta_barras(encoding) else ">"
-        sep = separador_linha(80, encoding)
+
+        console = self.console
+
+        def _separador_dinamico() -> str:
+            largura = console.width
+            if not largura:
+                try:
+                    from prompt_toolkit.application import get_app
+                    largura = get_app().output.get_size().columns
+                except Exception:
+                    largura = 80
+            return separador_linha(max(1, largura), encoding)
+
         cor_seta = (
             "bold ansibrightcyan"
             if self.config.get("theme", "auto") != "light"
@@ -290,7 +302,7 @@ class ChatUI:
         container = self._session.layout.container
         if isinstance(container, HSplit):
             separador_window = Window(
-                FormattedTextControl(lambda: [("class:separador", sep)]),
+                FormattedTextControl(lambda: [("class:separador", _separador_dinamico())]),
                 height=1,
             )
             children = list(container.children)
@@ -352,7 +364,7 @@ class ChatUI:
 
             encoding = self.console.encoding or "utf-8"
             linhas = formatar_boas_vindas(vault, resumo, estado, encoding)
-            separador = separador_linha(self.console.width - 2, encoding)
+            separador = separador_linha(self.console.width, encoding)
             if (
                 self.config.get("show_mascote", True)
                 and self.console.width >= 70

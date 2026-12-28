@@ -454,6 +454,12 @@ def test_layout_tem_separador_abaixo_do_prompt_e_fundo_default(monkeypatch):
     assert attrs.bgcolor == "default"
     assert attrs.reverse is False
     assert "000000" not in str(ui.session.style.style_rules)
+    # Separador adapta-se à largura real do terminal
+    control = container.children[-2].content
+    ui.console.width = 140
+    texto = "".join(fragment for _, fragment in control.create_content(140, 1).get_line(0))
+    assert len(texto) == 140
+    assert set(texto) <= {"─", " "}
 
 
 def test_atualizar_barra_sem_tty():
