@@ -279,15 +279,17 @@ class ChatUI:
         )
 
         # `message` aceita StyleAndTextTuples -> seta destacada antes do input.
-        # `bottom_toolbar` é renderizado pelo prompt_toolkit abaixo do input,
-        # refletindo sempre o valor atual de self._barra_texto.
+        # Não usamos `bottom_toolbar` do prompt_toolkit porque ele fixa a barra
+        # no fundo do terminal e cria um vazio grande abaixo do prompt.
+        # Em vez disso, colocamos separador + barra de estado logo abaixo do input.
         self._session = PromptSession(
             history=FileHistory(str(Path.home() / ".mnemo" / "chat_history")),
             completer=completer,
             key_bindings=kb,
             complete_while_typing=True,
+            reserve_space_for_menu=0,
             message=[("class:prompt-arrow", f"{seta} ")],
-            bottom_toolbar=lambda: [("class:barra", self._barra_texto)],
+            bottom_toolbar=None,
             style=Style.from_dict({
                 "prompt-arrow": cor_seta,
                 # Herda o fundo real do terminal (sem #000000 forçado, sem reverse)
@@ -297,7 +299,7 @@ class ChatUI:
                 "separador": "fg:default bg:default noreverse",
             }),
         )
-        # Insere uma linha separadora entre o prompt e a barra de estado,
+        # Insere uma linha separadora e a barra de estado logo abaixo do prompt,
         # preservando o BufferControl ativo e todos os menus de autocomplete.
         container = self._session.layout.container
         if isinstance(container, HSplit):
@@ -305,9 +307,13 @@ class ChatUI:
                 FormattedTextControl(lambda: [("class:separador", _separador_dinamico())]),
                 height=1,
             )
+            barra_window = Window(
+                FormattedTextControl(lambda: [("class:barra", self._barra_texto)]),
+                height=1,
+            )
             children = list(container.children)
-            # Antes do bottom_toolbar (último filho)
-            children.insert(max(0, len(children) - 1), separador_window)
+            children.append(separador_window)
+            children.append(barra_window)
             container.children = children
         self._completer = completer
 
