@@ -25,6 +25,7 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.styles import Style
 from prompt_toolkit.document import Document
 from prompt_toolkit.completion import CompleteEvent
+from prompt_toolkit.filters import Always
 
 from config import Config
 from rich.table import Table
@@ -319,8 +320,9 @@ class ChatUI:
                                 for cc in fc_h.children:
                                     w = getattr(cc, "content", None)
                                     if isinstance(w, Window):
-                                        w.dont_extend_height = lambda: True
-                                        if w is fc_h.children[1].content:
+                                        w.dont_extend_height = Always()
+                                        alvo = getattr(fc_h.children[1], "content", None)
+                                        if alvo is not None and w is alvo:
                                             w.style = "class:prompt"
                         except Exception:
                             pass
@@ -544,7 +546,7 @@ class ChatUI:
                         ).fetchall()
                     }
                     if "vetores" in tabelas:
-                        if provider is not None and getattr(provider, "modelo", ""):
+                        if provider is not None and bool(getattr(provider, "modelo", False)):
                             vetores_n = int(
                                 con.execute(
                                     "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",

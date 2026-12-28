@@ -4,16 +4,23 @@
 
 Plataforma local-first para notas Markdown com pesquisa semântica e assistente conversacional (Nemotron/NVIDIA).
 
-![Tests](https://img.shields.io/badge/tests-340%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-401%20passing-brightgreen)
 ![Mypy](https://img.shields.io/badge/mypy--strict-core%20project-blue)
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-## Arquitetura (Fase 1)
+## Arquitetura
 
 ```mermaid
 graph TD
-    A[chat.py] --> B[FerramentasVault]
+    A[chat.py / chat_ui.py] --> B[FerramentasVault]
+    A --> M[mnemo/memoria]
+    A --> T[mnemo/temporal]
+    A --> G1[mnemo/agentes]
+    API[api_memoria.py] --> M
+    API --> T
+    API --> G1
+    API --> CO[mnemo/colaborativo]
     B --> C[Permissoes]
     B --> D[Armazenamento]
     B --> E[Indexador]
@@ -28,13 +35,20 @@ graph TD
 MNEMO/
 ├── mnemo/              # pacote Python
 │   ├── __init__.py
-│   ├── permissoes.py
+│   ├── agentes/        # agentes autónomos e especializados
+│   ├── colaborativo/   # fluxos colaborativos / multi-utilizador
+│   ├── memoria/        # subsistema Retain / Recall / Reflect
+│   ├── temporal/       # git-like, branching, time-travel, diff semântico
 │   ├── armazenamento.py
-│   ├── indexador.py
+│   ├── barra.py        # barra de estado do chat
+│   ├── estado.py       # estado da ligação e resumo do painel
 │   ├── ferramentas.py
-│   └── modelo_nvidia.py
-├── tests/              # 340 testes pytest
+│   ├── indexador.py
+│   ├── modelo_nvidia.py
+│   └── permissoes.py
+├── tests/              # 402 testes pytest (401 passed, 1 skipped)
 ├── vault-teste/        # vault de demonstração (commit-safe)
+├── api_memoria.py      # API FastAPI (memória, temporal, agentes)
 ├── chat.py             # CLI interativo
 ├── chat_ui.py          # UI (rich + prompt_toolkit)
 ├── config.py           # Config persistente (~/.mnemo/config.json)
@@ -206,7 +220,7 @@ python chat.py
 
 ```bash
 python -m pytest tests/ -v
-# 340 testes: ver secção "Estrutura de Testes"
+# 402 testes coletados (401 passed, 1 skipped): ver secção "Estrutura de Testes"
 # A suite é idempotente: pode ser executada duas vezes seguidas sem limpeza.
 ```
 
@@ -219,7 +233,7 @@ python -m pytest tests/ -v
 python -m mypy mnemo/temporal/git_like.py mnemo/temporal/branching.py \
   mnemo/temporal/time_travel.py mnemo/temporal/diff_semantico.py \
   mnemo/tarefas.py mnemo/indexador.py
-# O projeto completo ainda tem erros de tipagem pendentes (baseline ~351).
+# O projeto completo ainda tem erros de tipagem pendentes (baseline 322).
 # CI: pyflakes, pytest (2x) e mypy bloqueia erros novos face à baseline.
 ```
 
@@ -254,7 +268,7 @@ tests/
 └── test_timeline.py             # Linha temporal
 ```
 
-**Total: 340 testes** (confirmado por execução real)
+**Total: 402 testes coletados (401 passed, 1 skipped)** (confirmado por execução real)
 
 ### Convenções de Código
 
@@ -304,7 +318,8 @@ python chat.py
 | `/vault` | Mostra vault atual |
 | `/vault <path>` | Indica como trocar vault (reiniciar com `--vault`) |
 | `/modelo <id>` | Troca modelo NVIDIA (ex.: `/modelo nvidia/nemotron-3-ultra`) |
-| `/limpar` | Limpa ecrã e reimprime boas-vindas |
+| `/status` | Mostra estado detalhado da ligação, memória (Retain/Recall/Reflect) e git temporal |
+| `/limpar` | Limpa ecrã e reimprime o painel de boas-vindas |
 | `/config` | Mostra configuração atual |
 | `/config theme dark|light|auto` | Altera tema de cores (persiste) |
 | `/config tokens on|off` | Ativa/desativa contador de tokens |

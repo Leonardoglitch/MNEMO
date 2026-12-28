@@ -582,7 +582,6 @@ def main() -> None:
             # Estado inicial: "A verificar" (ou offline manual), sem rede
             definir_estado("offline" if offline_forcado else "primeira_mensagem")
             indice, retain, recall, reflect = construir_memoria(vault, config, provider)
-            ui.console.print("[info]Memória ativa (Retain/Recall/Reflect)[/info]")
         else:
             ui.console.print("[muted]Memória desativada (memoria_auto=false)[/muted]")
             definir_estado("offline" if offline_forcado else "primeira_mensagem")
@@ -596,7 +595,6 @@ def main() -> None:
             pass  # Já inicializado
         branch_manager = BranchManager(git_store)
         time_travel = TimeTravel(git_store)
-        ui.console.print("[info]Git temporal ativo (versionamento, branching, time-travel)[/info]")
 
         resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
         ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
