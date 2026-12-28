@@ -272,49 +272,64 @@ class ChatUI:
                     largura = 80
             return separador_linha(max(1, largura), encoding)
 
-        cor_seta = (
-            "bold ansibrightcyan"
-            if self.config.get("theme", "auto") != "light"
-            else "bold ansiblue"
-        )
+        is_light = self.config.get("theme", "auto") == "light"
+        cor_seta = "bold ansiblue" if is_light else "bold ansibrightcyan"
 
         # `message` aceita StyleAndTextTuples -> seta destacada antes do input.
-        # Não usamos `bottom_toolbar` do prompt_toolkit porque ele fixa a barra
-        # no fundo do terminal e cria um vazio grande abaixo do prompt.
-        # Em vez disso, colocamos separador + barra de estado logo abaixo do input.
+        # Estilo limpo sem linhas divisórias nem sombreado: seta + input e
+        # barra de estado compacta logo abaixo.
         self._session = PromptSession(
             history=FileHistory(str(Path.home() / ".mnemo" / "chat_history")),
             completer=completer,
             key_bindings=kb,
             complete_while_typing=True,
             reserve_space_for_menu=0,
+            erase_when_done=True,
             message=[("class:prompt-arrow", f"{seta} ")],
             bottom_toolbar=None,
             style=Style.from_dict({
-                "prompt-arrow": cor_seta,
+                "prompt-arrow": f"{cor_seta} bg:default",
+                "prompt": "fg:default bg:default",
                 # Herda o fundo real do terminal (sem #000000 forçado, sem reverse)
                 "bottom-toolbar": "bg:default noreverse",
                 "bottom-toolbar.text": "fg:default bg:default noreverse",
                 "barra": "fg:default bg:default noreverse",
-                "separador": "fg:default bg:default noreverse",
             }),
         )
-        # Insere uma linha separadora e a barra de estado logo abaixo do prompt,
-        # preservando o BufferControl ativo e todos os menus de autocomplete.
+        # Mantém apenas o prompt (com fundo sombreado) seguido pela barra de
+        # estado, sem linhas separadoras nem VSplit(height=1) vazio.
         container = self._session.layout.container
         if isinstance(container, HSplit):
-            separador_window = Window(
-                FormattedTextControl(lambda: [("class:separador", _separador_dinamico())]),
-                height=1,
-            )
+            primeiro = container.children[0]
+            inner = getattr(primeiro, "content", None)
+            if isinstance(inner, HSplit) and len(inner.children) >= 3:
+                inner.children = list(inner.children[:2])
+            if isinstance(inner, HSplit) and len(inner.children) >= 2:
+                prompt_row = inner.children[1]
+                # Encontra a Window do BufferControl dentro do DynamicContainer/FloatContainer
+                # para impedir que ela estique verticalmente (empurrando a barra
+                # de estado para baixo) e para aplicar o fundo sombreado só ao texto.
+                for sub in getattr(prompt_row, "children", []):
+                    get_c = getattr(sub, "get_container", None)
+                    if callable(get_c):
+                        try:
+                            fc = get_c()
+                            fc_h = getattr(fc, "content", None)
+                            if isinstance(fc_h, HSplit):
+                                for cc in fc_h.children:
+                                    w = getattr(cc, "content", None)
+                                    if isinstance(w, Window):
+                                        w.dont_extend_height = lambda: True
+                                        if w is fc_h.children[1].content:
+                                            w.style = "class:prompt"
+                        except Exception:
+                            pass
             barra_window = Window(
                 FormattedTextControl(lambda: [("class:barra", self._barra_texto)]),
                 height=1,
+                style="class:barra",
             )
-            children = list(container.children)
-            children.append(separador_window)
-            children.append(barra_window)
-            container.children = children
+            container.children = [primeiro, barra_window]
         self._completer = completer
 
     def update_completer(self, vault_root: str) -> None:
@@ -454,7 +469,9 @@ class ChatUI:
     def print_response(self, text: str) -> None:
         if not text:
             return
+        self.console.print()
         self.console.print(Markdown(text))
+        self.console.print()
 
     def print_error(self, msg: str) -> None:
         self.console.print(f"[error]Erro:[/error] {msg}")
@@ -481,8 +498,11 @@ class ChatUI:
         cliente: Optional["ClienteNVIDIA"],
         config: Config,
         estado: Optional["EstadoConexao"] = None,
+        provider: Any = None,
+        git_store: Any = None,
     ) -> None:
         """Mostra painel com estado completo do sistema."""
+        import sqlite3
         from mnemo.estado import formatar_estado
         from mnemo.permissoes import Permissoes
 
@@ -503,6 +523,88 @@ class ChatUI:
         index_path = perms.raiz / ".vault" / "index.db"
         index_size = index_path.stat().st_size if index_path.exists() else 0
 
+        # Métricas locais de memória (sem rede)
+        vetores_n = 0
+        emb_info = "(local)"
+        ultimo_retain = "—"
+        ultimo_reflect = "—"
+        if provider is not None:
+            modelo_emb = getattr(provider, "modelo", "") or ""
+            dim_emb = getattr(provider, "dim", 0) or 0
+            if modelo_emb:
+                emb_info = f"{modelo_emb} ({dim_emb}d)" if dim_emb else modelo_emb
+        if index_path.exists():
+            try:
+                con = sqlite3.connect(str(index_path))
+                try:
+                    tabelas = {
+                        r[0]
+                        for r in con.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                    if "vetores" in tabelas:
+                        if provider is not None and getattr(provider, "modelo", ""):
+                            vetores_n = int(
+                                con.execute(
+                                    "SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?",
+                                    (provider.modelo, provider.dim),
+                                ).fetchone()[0]
+                            )
+                        else:
+                            vetores_n = int(
+                                con.execute("SELECT COUNT(*) FROM vetores").fetchone()[0]
+                            )
+                            if emb_info == "(local)":
+                                row = con.execute(
+                                    "SELECT modelo, dim FROM vetores LIMIT 1"
+                                ).fetchone()
+                                if row and row[0]:
+                                    emb_info = f"{row[0]} ({row[1]}d)" if row[1] else str(row[0])
+                    if "trechos" in tabelas:
+                        cols = {
+                            r[1] for r in con.execute("PRAGMA table_info(trechos)").fetchall()
+                        }
+                        for col in ("atualizado_em", "criado_em", "timestamp"):
+                            if col in cols:
+                                val = con.execute(f"SELECT MAX({col}) FROM trechos").fetchone()[0]
+                                if val:
+                                    ultimo_retain = str(val)
+                                break
+                    if "reflexoes" in tabelas:
+                        cols = {
+                            r[1] for r in con.execute("PRAGMA table_info(reflexoes)").fetchall()
+                        }
+                        for col in ("criado_em", "atualizado_em", "timestamp"):
+                            if col in cols:
+                                val = con.execute(f"SELECT MAX({col}) FROM reflexoes").fetchone()[0]
+                                if val:
+                                    ultimo_reflect = str(val)
+                                break
+                finally:
+                    con.close()
+            except Exception:
+                pass
+
+        # Métricas locais do Git temporal
+        git_branch = "—"
+        ultimo_commit = "—"
+        time_travel_estado = "inativo"
+        if git_store is not None:
+            try:
+                git_branch = git_store.active_branch() or "main"
+                commits = git_store.log(limite=1000)
+                if commits:
+                    c0 = commits[0]
+                    cid = str(getattr(c0, "id", "") or (c0.get("id", "") if isinstance(c0, dict) else ""))[:7]
+                    msg = str(getattr(c0, "mensagem", "") or (c0.get("mensagem", "") if isinstance(c0, dict) else ""))
+                    ultimo_commit = f"{cid} — {msg[:40]}" if msg else (cid or "—")
+                    time_travel_estado = f"ativo ({len(commits)} commits)"
+                else:
+                    time_travel_estado = "sem commits"
+            except Exception:
+                time_travel_estado = "indisponível"
+
         table = Table(show_header=False, box=None, padding=(0, 1))
         table.add_column("Key", style="info")
         table.add_column("Value")
@@ -517,7 +619,18 @@ class ChatUI:
             table.add_row(f"  {pasta}/", f"{count} notas")
         table.add_row("  TOTAL", f"{total} notas")
         table.add_row("", "")
-        table.add_row("Índice FTS5", f"{index_size / 1024:.0f} KB")
+        table.add_row("Memória:", "")
+        table.add_row("  Índice FTS5", f"{index_size / 1024:.0f} KB")
+        table.add_row("  Vetores", str(vetores_n))
+        table.add_row("  Embeddings", emb_info)
+        table.add_row("  Último Retain", ultimo_retain)
+        table.add_row("  Último Reflect", ultimo_reflect)
+        table.add_row("", "")
+        table.add_row("Git temporal:", "")
+        table.add_row("  Branch", git_branch)
+        table.add_row("  Último commit", ultimo_commit)
+        table.add_row("  Time-travel", time_travel_estado)
+        table.add_row("", "")
         table.add_row("Timeout API", f"{config.get('timeout', 30)}s")
         fallbacks = config.get("fallback_models", [])
         table.add_row("Fallback", ", ".join(fallbacks) if fallbacks else "(nenhum)")
@@ -529,8 +642,16 @@ class ChatUI:
 
     def prompt(self, prompt_text: Optional[str] = None) -> str:
         # O prefixo "❯ " destacado vem do `message` do PromptSession.
-        result = self.session.prompt().strip()
-        return str(result)
+        # Com erase_when_done=True, o prompt/separador/barra antigos são
+        # limpos ao submeter; reimprimimos só a linha do utilizador.
+        from mnemo.barra import suporta_barras
+
+        result = str(self.session.prompt().strip())
+        if result:
+            encoding = self.console.encoding or "utf-8"
+            seta = "❯" if suporta_barras(encoding) else ">"
+            self.console.print(f"[prompt]{seta}[/prompt] {result}")
+        return result
 
     def atualizar_barra(self, texto: str) -> None:
         """Atualiza a barra inferior do prompt sem fazer I/O."""

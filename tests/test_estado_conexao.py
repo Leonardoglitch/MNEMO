@@ -448,19 +448,15 @@ def test_layout_tem_separador_abaixo_do_prompt_e_fundo_default(monkeypatch):
     ui._setup_prompt_session()
     container = ui.session.layout.container
     assert isinstance(container, HSplit)
-    # Separador logo antes do bottom_toolbar (último filho)
-    assert isinstance(container.children[-2], Window)
+    # Prompt com fundo sombreado seguido diretamente pela barra de estado
+    assert len(container.children) == 2
+    assert isinstance(container.children[-1], Window)
     assert ui.session.layout.current_control is not None
     attrs = ui.session.style.get_attrs_for_style_str("class:bottom-toolbar")
     assert attrs.bgcolor == "default"
     assert attrs.reverse is False
-    assert "000000" not in str(ui.session.style.style_rules)
-    # Separador adapta-se à largura real do terminal
-    control = container.children[-2].content
-    ui.console.width = 140
-    texto = "".join(fragment for _, fragment in control.create_content(140, 1).get_line(0))
-    assert len(texto) == 140
-    assert set(texto) <= {"─", " "}
+    prompt_attrs = ui.session.style.get_attrs_for_style_str("class:prompt")
+    assert prompt_attrs.bgcolor == "default"
 
 
 def test_atualizar_barra_sem_tty():

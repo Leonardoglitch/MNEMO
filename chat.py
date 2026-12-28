@@ -528,8 +528,6 @@ def main() -> None:
                     vault=vault.armazenamento.perms.raiz.name,
                 )
             )
-            if bem_vindo_mostrado and estado.etiqueta != anterior.etiqueta:
-                ui.mostrar_estado(estado)
             return estado
 
         def avaliar_estado(confirmar_llm: bool = True, forcar: bool = False) -> EstadoConexao:
@@ -836,7 +834,14 @@ def main() -> None:
                 continue
 
             if texto == "/status":
-                ui.show_status(vault_path, cliente, config, estado=estado)
+                ui.show_status(
+                    vault_path,
+                    cliente,
+                    config,
+                    estado=estado,
+                    provider=provider,
+                    git_store=git_store,
+                )
                 continue
 
             if texto == "/offline":
