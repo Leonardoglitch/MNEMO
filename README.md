@@ -64,11 +64,22 @@ cp .env.example .env
 
 A configuração persistente fica em `~/.mnemo/config.json` (criado automaticamente).
 Pode definir vault/modelo/tema padrão via CLI e gravar com `--save-config`.
-O mascote pixel art acompanha o painel de boas-vindas, juntamente com o indicador de estado:
-`● Online` (verde) quando o LLM e os embeddings da NVIDIA respondem, ou `● Offline` (vermelho)
-em modo local, com fallback automático para embeddings locais se a API degradar.
-Para o ocultar use `--no-mascote` ou `/config mascote off` (reativa com `/config mascote on`).
-Use `/status` para ver o estado detalhado, `/online` e `/offline` para alternar,
+O mascote pixel art acompanha o painel de boas-vindas. O estado da ligação à NVIDIA é mostrado
+na barra inferior (sem fazer chamadas de rede ao arranque — a primeira verificação acontece na
+primeira mensagem, com `timeout_verificacao_s=3`):
+
+| Estado na barra | Significado |
+|---|---|
+| `● A verificar…` | Ainda não foi feita a primeira verificação; o MNEMO arranca em modo local. |
+| `● Online` | LLM **e** embeddings NVIDIA operacionais: conversa e pesquisa híbrida (texto + semântica). |
+| `● Pesquisa só por texto` | O LLM responde, mas os embeddings NVIDIA não estão disponíveis: a memória usa só pesquisa lexical (FTS5 / palavras-chave), sem busca por significado. |
+| `● Sem ligação ao modelo` | O LLM NVIDIA não responde: os comandos locais do vault (`/historico`, `/git`, notas, tags) continuam disponíveis, mas não é possível conversar. |
+| `● Offline (manual) · /online` | Modo offline forçado por `/offline` ou `--offline`; nenhum pedido é feito à NVIDIA até `/online`. |
+
+Após uma verificação falhada, o MNEMO só volta a tentar na mensagem seguinte passados
+`intervalo_reconexao_s` (300 s, por omissão), ou imediatamente com `/online`.
+Para ocultar o mascote use `--no-mascote` ou `/config mascote off` (reativa com `/config mascote on`).
+Use `/status` para o estado detalhado, `/online` e `/offline` para alternar,
 ou `--offline` / `/config offline on` para arrancar sempre em modo local.
 
 ## Início rápido da API
