@@ -27,7 +27,7 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.filters import Always
 
-from config import Config
+from mnemo.config import Config
 from rich.table import Table
 
 if TYPE_CHECKING:

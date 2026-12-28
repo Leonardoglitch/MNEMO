@@ -31,8 +31,8 @@ def _raiz_projeto() -> Optional[Path]:
 
     Num pacote instalado em ``site-packages`` não há checkout e devolve ``None``.
     """
-    candidata = Path(__file__).resolve().parents[2]
-    if (candidata / "pyproject.toml").is_file() and (candidata / "mnemo" / "agentes").is_dir():
+    candidata = Path(__file__).resolve().parents[3]
+    if (candidata / "pyproject.toml").is_file() and (candidata / "src" / "mnemo" / "agentes").is_dir():
         return candidata
     return None
 

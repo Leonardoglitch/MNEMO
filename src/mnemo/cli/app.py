@@ -49,8 +49,8 @@ from mnemo.agentes.especializados import (
     listar_agentes_especializados,
     get_agente_info,
 )
-from config import Config, DEFAULTS
-from chat_ui import ChatUI
+from mnemo.config import Config, DEFAULTS
+from mnemo.cli.ui import ChatUI
 from rich.panel import Panel
 
 # Máximo de iterações de tool-calling por turno do utilizador
