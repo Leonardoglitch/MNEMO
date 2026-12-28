@@ -6,7 +6,7 @@ import urllib.request
 import numpy as np
 import pytest
 
-from mnemo.memoria.embeddings import AutoEmbeddings, NvidiaEmbeddings
+from mnemo.memoria.embeddings import AutoEmbeddings, EmbeddingsIndisponiveis, NvidiaEmbeddings
 from mnemo.modelo_nvidia import ErroModeloNVIDIA
 
 
@@ -64,7 +64,8 @@ def test_auto_embeddings_degrada_e_recupera(monkeypatch):
     assert provider.online is False
     assert provider.motivo and "DEGRADED" in provider.motivo
     assert provider.dim == 512
-    assert provider.embed(["ola"]).shape == (1, 512)
+    with pytest.raises(EmbeddingsIndisponiveis):
+        provider.embed(["ola"])
     assert provider.modelo == "local-fake-512"
 
     estado["falha"] = False
@@ -90,7 +91,8 @@ def test_auto_embeddings_cai_para_local_durante_embed(monkeypatch):
     provider = AutoEmbeddings(dim=512, ao_mudar_estado=lambda ok, motivo: avisos.append(ok))
     assert provider.online is True
     assert provider.embed(["a"]).shape == (1, 2048)
-    assert provider.embed(["b"]).shape == (1, 512)  # fallback local, sem exceção
+    with pytest.raises(EmbeddingsIndisponiveis):
+        provider.embed(["b"])  # sem vetores falsos
     assert provider.online is False
     assert avisos == [True, False]
 
@@ -111,7 +113,8 @@ def test_forcar_local_nao_reativa_mesmo_com_api_disponivel(monkeypatch):
     assert provider.forcado_local is True
     assert provider.motivo == "modo local forçado"
     assert provider.dim == 512
-    assert provider.embed(["a"]).shape == (1, 512)
+    with pytest.raises(EmbeddingsIndisponiveis):
+        provider.embed(["a"])
     assert provider.tentar_reconexao() is False
     assert chamadas["n"] == 1  # apenas a chamada inicial, antes de forcar_local
     # /online pode reativar explicitamente

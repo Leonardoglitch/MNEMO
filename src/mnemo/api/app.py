@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import cast, Any, AsyncIterator, Dict, List, Optional
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Security
@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field
 
 from mnemo.armazenamento import Armazenamento
 from mnemo.indexador import Indexador
+from mnemo.memoria.esquema import definir_modelo_emb
 from mnemo.memoria import NvidiaEmbeddings, Recall, Reflect, Retain
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
@@ -211,6 +212,8 @@ def construir_servicos(
     armazenamento = Armazenamento(perms)
     provider = provider if provider is not None else NvidiaEmbeddings()
 
+    # O CLI pode ter deixado outro (modelo, dim) ativo; os vetores de ambos coexistem.
+    definir_modelo_emb(cast(Any, indexador.con), provider.modelo, provider.dim)
     retain = Retain(perms, armazenamento, indexador, provider, provider.modelo, provider.dim)
     # O Recall usa o MESMO índice vetorial do Retain, para ver os vetores novos.
     recall = Recall(indexador, perms, provider, retain._indice_vetorial)
@@ -271,7 +274,7 @@ def servicos_do_ambiente() -> Servicos:
     """Configuração de produção: .env, MNEMO_VAULT, API da NVIDIA.
 
     Sem NVIDIA_API_KEY (ou sem rede), a API arranca em modo local com
-    embeddings falsos: pesquisa por texto, /health e rotas git funcionam.
+    sem embeddings: pesquisa por texto, /health e rotas git funcionam.
     As rotas de embeddings devolvem 503 com mensagem clara.
     """
     _carregar_env()
@@ -282,6 +285,7 @@ def servicos_do_ambiente() -> Servicos:
         cliente_llm = None
 
     tem_chave = bool(os.environ.get("NVIDIA_API_KEY"))
+    provider: Any = None
     if tem_chave:
         try:
             provider = NvidiaEmbeddings()
@@ -294,8 +298,8 @@ def servicos_do_ambiente() -> Servicos:
         provider = None
 
     if provider is None:
-        from mnemo.memoria import FakeEmbeddings
-        provider = FakeEmbeddings(dim=64)
+        from mnemo.memoria import AutoEmbeddings
+        provider = AutoEmbeddings(dim=64, forcado_local=True)
 
     return construir_servicos(vault, provider=provider, cliente_llm=cliente_llm)
 

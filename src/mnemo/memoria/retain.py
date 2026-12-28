@@ -12,6 +12,7 @@ import numpy as np
 
 from mnemo import Armazenamento, Permissoes
 from mnemo.indexador import Indexador, separar_frontmatter
+from mnemo.memoria.embeddings import EmbeddingsIndisponiveis
 from mnemo.memoria import (
     Trecho,
     Proposta,
@@ -177,10 +178,10 @@ class Retain:
 
         return [(t.hash, t) for t in trechos if t.hash not in existentes]
 
-    def _gerar_embeddings_lote(self, trechos_com_hash: List[Tuple[str, Trecho]], titulo_nota: str = "") -> None:
-        """Gera embeddings para um lote de trechos e grava em vetores."""
+    def _gerar_embeddings_lote(self, trechos_com_hash: List[Tuple[str, Trecho]], titulo_nota: str = "") -> int:
+        """Gera embeddings para um lote de trechos; devolve quantos gravou."""
         if not trechos_com_hash:
-            return
+            return 0
 
         textos_emb = [t.prefixo_embedding(titulo_nota) for _, t in trechos_com_hash]
 
@@ -191,7 +192,7 @@ class Retain:
                 "Embeddings locais/%d incompatíveis com índice/%d: nada gravado",
                 vecs.shape[1], self.dim_emb,
             )
-            return
+            return 0
         # vecs já vem normalizado
 
         for (hash_t, _), vec in zip(trechos_com_hash, vecs):
@@ -200,6 +201,37 @@ class Retain:
                 "INSERT OR REPLACE INTO vetores (hash, modelo, dim, vetor) VALUES (?, ?, ?, ?)",
                 (hash_t, self.modelo_emb, self.dim_emb, blob),
             )
+        return len(trechos_com_hash)
+
+    def _tentar_embeddings(
+        self,
+        pendentes: List[Tuple[str, Trecho]],
+        titulo_nota: str,
+        caminho: str,
+        relatorio: RelatorioRetain,
+    ) -> Optional[str]:
+        """Gera os vetores ou marca a nota como pendente. Devolve o erro real, se houver."""
+        try:
+            relatorio.embeddings_novos += self._gerar_embeddings_lote(pendentes, titulo_nota)
+        except EmbeddingsIndisponiveis:
+            relatorio.embeddings_pendentes.append(caminho)  # modo local não é um erro
+        except Exception as e:
+            relatorio.embeddings_pendentes.append(caminho)
+            relatorio.erros.append(f"Embeddings falharam para {caminho}: {e}")
+            return f"Embeddings pendentes: {e}"
+        return None
+
+    def _trechos_sem_vetor(self, nota_id: int) -> List[Tuple[str, Trecho]]:
+        """Trechos já indexados que não têm vetor para o (modelo, dim) ativo."""
+        rows = self.indexador.con.execute(
+            "SELECT ordem, titulo_secao, texto, tokens, hash FROM trechos WHERE nota_id = ?",
+            (nota_id,),
+        ).fetchall()
+        trechos = [
+            Trecho(nota_id=nota_id, ordem=o, titulo_secao=sec, texto=txt, tokens=tk, hash=h)
+            for o, sec, txt, tk, h in rows
+        ]
+        return self._embeddings_pendentes_para_trechos(trechos)
 
     def _processar_nota(
         self,
@@ -232,7 +264,10 @@ class Retain:
             nota_id, trechos_md5 = row
             if trechos_md5 == md5:
                 relatorio.inalteradas += 1
-                return False, None  # sem alterações
+                # O texto não mudou, mas o modelo ativo pode ainda não ter vetores.
+                em_falta = self._trechos_sem_vetor(nota_id)
+                erro = self._tentar_embeddings(em_falta, titulo_nota, caminho, relatorio) if em_falta else None
+                return False, erro
             if trechos_md5 is None:
                 relatorio.novas += 1  # primeira vez que a memória vê esta nota
             else:
@@ -267,15 +302,10 @@ class Retain:
         # Embeddings incrementais
         pendentes = self._embeddings_pendentes_para_trechos(trechos)
         if pendentes:
-            try:
-                self._gerar_embeddings_lote(pendentes, titulo_nota)
-                relatorio.embeddings_novos += len(pendentes)
-            except Exception as e:
-                # Fica pendente: trechos_md5 não é gravado, por isso o próximo retain
-                # (ou /reparar) volta a tentar os embeddings desta nota.
-                relatorio.embeddings_pendentes.append(caminho)
-                relatorio.erros.append(f"Embeddings falharam para {caminho}: {e}")
-                return True, f"Embeddings pendentes: {e}"
+            erro = self._tentar_embeddings(pendentes, titulo_nota, caminho, relatorio)
+            if erro:
+                # Sem trechos_md5, o próximo retain volta a processar a nota.
+                return True, erro
 
         self.indexador.con.execute(
             "UPDATE notas SET trechos_md5 = ? WHERE id = ?", (md5, nota_id)
@@ -314,10 +344,10 @@ class Retain:
                     alvo = self.perms.verificar(caminho)
                     if alvo.is_file():
                         rel2 = RelatorioRetain()
-                        _, err = self._processar_nota(caminho, alvo, rel2)
-                        if not err:
+                        self._processar_nota(caminho, alvo, rel2)
+                        if not rel2.embeddings_pendentes:
                             relatorio.embeddings_pendentes.remove(caminho)
-                            relatorio.embeddings_novos += 1
+                            relatorio.embeddings_novos += rel2.embeddings_novos
                 except Exception:
                     pass
 

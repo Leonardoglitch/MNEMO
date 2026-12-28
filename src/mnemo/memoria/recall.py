@@ -8,6 +8,7 @@ import numpy as np
 
 from mnemo import Permissoes
 from mnemo.indexador import Indexador
+from mnemo.memoria.embeddings import EmbeddingsIndisponiveis
 from mnemo.memoria import (
     Resultado,
     IndiceVetorial,
@@ -232,6 +233,8 @@ class Recall:
                     )
                     return []
                 self._cache_consulta.set(cache_key, vetor_consulta)
+            except EmbeddingsIndisponiveis:
+                return []  # modo local: só BM25, sem aviso em cada pergunta
             except Exception as e:
                 # Degradação graciosa: loga e retorna vazio para fallback lexical
                 import logging

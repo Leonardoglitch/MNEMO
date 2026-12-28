@@ -362,6 +362,9 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
     from datetime import datetime
     from mnemo import FerramentasVault
 
+    if not any(m["role"] == "user" for m in mensagens):
+        return  # sem conversa não há nada para guardar
+
     ts = datetime.now().strftime("%Y-%m-%d_%H-%M")
     sufixo = f"_{titulo}" if titulo else ""
     caminho = f"historico/{ts}{sufixo}.md"
@@ -391,9 +394,26 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
     conteudo = "\n".join(linhas)
 
     with FerramentasVault(raiz_vault) as v:
+        # Duas gravações no mesmo minuto: _2, _3, ... (mantém o formato que /historico lê).
+        n = 2
+        while (v.armazenamento.perms.raiz / "notas" / caminho).exists():
+            caminho = f"historico/{ts}{sufixo}_{n}.md"
+            n += 1
         resultado = v.executar("create_note", {"caminho": caminho, "conteudo": conteudo})
         if not resultado.get("ok"):
             raise RuntimeError(f"Falha ao gravar histórico: {resultado.get('erro', 'erro desconhecido')}")
+
+
+def _gravar_ou_avisar(
+    ui: ChatUI, mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str, titulo: str | None
+) -> bool:
+    """Grava o histórico; devolve False (com aviso) em vez de rebentar."""
+    try:
+        _salvar_historico(mensagens, raiz_vault, modelo, titulo)
+    except (RuntimeError, OSError) as e:
+        ui.console.print(f"[error]{e}[/error]")
+        return False
+    return True
 
 
 def main() -> None:
@@ -612,8 +632,11 @@ def main() -> None:
             if shutdown_requested:
                 if ui.confirm("\nSair e gravar histórico?"):
                     ui.console.print("\n[Saindo... a gravar histórico]")
-                    _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
-                    break
+                    if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo) \
+                            or ui.confirm("Sair sem gravar?"):
+                        break
+                    shutdown_requested = False
+                    continue
                 else:
                     ui.console.print("[info]Continuando...[/info]")
                     shutdown_requested = False
@@ -637,8 +660,10 @@ def main() -> None:
             low = texto.lower()
             if low in {"sair", "exit", "quit"}:
                 ui.console.print("[Saindo... a gravar histórico]")
-                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
-                break
+                if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo) \
+                        or ui.confirm("Sair sem gravar?"):
+                    break
+                continue
 
             # Primeira verificação de estado (1 tentativa) antes de qualquer pedido de memória
             if estado.por_verificar:
@@ -663,8 +688,10 @@ def main() -> None:
                     mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
 
             if texto == "/salvar":
-                _salvar_historico(mensagens, vault_path, nome_modelo, conversa_titulo)
-                ui.console.print("[success]Conversa gravada em historico/[/success]\n")
+                if not any(m["role"] == "user" for m in mensagens):
+                    ui.console.print("[muted]Ainda não há conversa para gravar.[/muted]")
+                elif _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo):
+                    ui.console.print("[success]Conversa gravada em historico/[/success]\n")
                 continue
 
             if texto.startswith("/historico"):
@@ -1057,11 +1084,13 @@ def main() -> None:
                     try:
                         with FerramentasVault(vault_path) as ferramentas:
                             # Apaga vetores
-                            vault.indexador.con.execute("DELETE FROM vetores WHERE modelo = ? AND dim = ?", (provider.modelo, provider.dim))
+                            vault.indexador.con.execute("DELETE FROM vetores")
                             # Apaga trechos e FTS
                             vault.indexador.con.execute("DELETE FROM trechos_fts")
                             vault.indexador.con.execute("DELETE FROM trechos")
                             vault.indexador.con.execute("DELETE FROM notas WHERE caminho LIKE 'memoria/%'")
+                            # Sem isto o reindex julga que as notas já têm trechos.
+                            vault.indexador.con.execute("UPDATE notas SET trechos_md5 = NULL")
                             vault.indexador.con.commit()
                             # Limpa índice em memória
                             indice.invalidar()
@@ -1524,14 +1553,13 @@ def main() -> None:
                     continue
 
             if texto == "/memorizar":
-                if offline_forcado:
+                if offline_forcado or cliente is None:
                     ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
                     continue
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                     continue
                 assert retain is not None
-                assert cliente is not None
                 ui.console.print("[info]A extrair memórias da conversa...[/info]")
                 propostas = retain.retain_conversa(mensagens, cliente)
                 if not propostas:
@@ -1565,14 +1593,13 @@ def main() -> None:
                 continue
 
             if texto.startswith("/refletir"):
-                if offline_forcado:
+                if offline_forcado or cliente is None:
                     ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
                     continue
                 if not memoria_auto:
                     ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                     continue
                 assert retain is not None
-                assert cliente is not None
                 parts = shlex.split(texto)
                 consolidar = "--bruto" not in parts
                 modo = "bruto (sem consolidação)" if not consolidar else "consolidado por entidade"

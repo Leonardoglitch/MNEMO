@@ -16,6 +16,10 @@ import numpy as np
 from mnemo.modelo_nvidia import ErroModeloNVIDIA
 
 
+class EmbeddingsIndisponiveis(ErroModeloNVIDIA):
+    """Sem embeddings neste momento: a pesquisa usa só texto (BM25)."""
+
+
 class EmbeddingProvider(Protocol):
     """Protocolo para providers de embeddings."""
 
@@ -197,7 +201,7 @@ class FakeEmbeddings:
 
 
 class AutoEmbeddings:
-    """Provider adaptativo: NVIDIA quando online, FakeEmbeddings em modo local.
+    """Provider adaptativo: NVIDIA quando online; em modo local não gera vetores.
 
     Mantém o caminho de regresso ao online (``tentar_reconexao`` / ``reativar``).
     Cada modo tem a sua dimensão natural (ex.: NVIDIA 2048 vs local 512); a
@@ -223,7 +227,6 @@ class AutoEmbeddings:
         self._ttl_reconexao = ttl_reconexao
         self._ao_mudar_estado = ao_mudar_estado
         self._ao_mudar_config = ao_mudar_config
-        self._local = FakeEmbeddings(dim=dim)
         self._nvidia: Optional[NvidiaEmbeddings] = None
         self._online = False
         self._motivo: Optional[str] = None
@@ -306,7 +309,7 @@ class AutoEmbeddings:
                 self._definir_estado(False, str(exc))
                 if self._ao_mudar_config is not None:
                     self._ao_mudar_config(self.modelo, self.dim)
-        return self._local.embed(textos, input_type=input_type, dimensions=dimensions)
+        raise EmbeddingsIndisponiveis(self._motivo or "modo local")
 
     @property
     def modelo(self) -> str:
