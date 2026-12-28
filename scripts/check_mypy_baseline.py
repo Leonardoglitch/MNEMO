@@ -12,7 +12,7 @@ from typing import Dict, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "mypy-baseline.json"
-COMMAND = ["python", "-m", "mypy", "mnemo", "api_memoria.py", "chat.py", "--ignore-missing-imports"]
+COMMAND = ["python", "-m", "mypy", "src/mnemo", "--ignore-missing-imports"]
 DIAGNOSTIC = re.compile(r"^(.*?):\d+: error: (.*?)(?: \[([^\]]+)\])?$")
 
 
