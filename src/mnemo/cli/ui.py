@@ -19,13 +19,13 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.completion import WordCompleter, Completer, Completion
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.application import Application
-from prompt_toolkit.layout import Layout, Window, HSplit
+from prompt_toolkit.layout import Layout, Window, HSplit, ConditionalContainer
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.styles import Style
 from prompt_toolkit.document import Document
 from prompt_toolkit.completion import CompleteEvent
-from prompt_toolkit.filters import Always
+from prompt_toolkit.filters import Always, has_completions
 
 from mnemo.config import Config
 from rich.table import Table
@@ -311,6 +311,10 @@ class ChatUI:
             inner = getattr(primeiro, "content", None)
             if isinstance(inner, HSplit) and len(inner.children) >= 3:
                 inner.children = list(inner.children[:2])
+            espaco_menu = ConditionalContainer(
+                Window(height=8),
+                filter=has_completions,
+            )
             if isinstance(inner, HSplit) and len(inner.children) >= 2:
                 prompt_row = inner.children[1]
                 # Encontra a Window do BufferControl dentro do DynamicContainer/FloatContainer
@@ -330,6 +334,9 @@ class ChatUI:
                                         alvo = getattr(fc_h.children[1], "content", None)
                                         if alvo is not None and w is alvo:
                                             w.style = "class:prompt"
+                                # Reserva espaço para o menu de autocomplete DENTRO
+                                # do FloatContainer, mas apenas quando há sugestões.
+                                fc_h.children.append(espaco_menu)
                         except Exception:
                             pass
             barra_window = Window(
