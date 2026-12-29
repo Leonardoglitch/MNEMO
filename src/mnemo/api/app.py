@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 
 from mnemo.armazenamento import Armazenamento
 from mnemo.indexador import Indexador
-from mnemo.memoria.esquema import definir_modelo_emb
+from mnemo.composicao import montar_memoria
 from mnemo.memoria import NvidiaEmbeddings, Recall, Reflect, Retain
 from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.permissoes import Permissoes
@@ -212,11 +212,7 @@ def construir_servicos(
     armazenamento = Armazenamento(perms)
     provider = provider if provider is not None else NvidiaEmbeddings()
 
-    # O CLI pode ter deixado outro (modelo, dim) ativo; os vetores de ambos coexistem.
-    definir_modelo_emb(cast(Any, indexador.con), provider.modelo, provider.dim)
-    retain = Retain(perms, armazenamento, indexador, provider, provider.modelo, provider.dim)
-    # O Recall usa o MESMO índice vetorial do Retain, para ver os vetores novos.
-    recall = Recall(indexador, perms, provider, retain._indice_vetorial)
+    retain, recall = montar_memoria(perms, armazenamento, indexador, provider)
     
     # GitLikeStore para versionamento temporal — usar os mesmos componentes do
     # vault configurado, senão os commits ficam vazios (armazenamento global).

@@ -97,8 +97,8 @@ def formatar_boas_vindas(
 
     linhas.append("")
     linhas.append("Atalhos:")
-    linhas.append("  /buscar <texto>   /nova <título>   /status")
-    linhas.append("  /historico        /agentes         /help")
+    linhas.append("  /status           /memoria         /git")
+    linhas.append("  /historico        /agente          /help")
     return linhas
 
 

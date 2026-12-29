@@ -20,6 +20,7 @@ Arquitetura:
 
 import argparse
 import json
+import logging
 import os
 import re
 import shlex
@@ -40,7 +41,6 @@ from mnemo.modelo_nvidia import ClienteNVIDIA, ErroModeloNVIDIA
 from mnemo.memoria import (
     Retain, Recall, Reflect,
     AutoEmbeddings, IndiceVetorial,
-    definir_modelo_emb,
 )
 from mnemo.temporal import GitLikeStore, BranchManager, TimeTravel, MergeStrategy
 from mnemo.agentes.especializados import (
@@ -51,6 +51,8 @@ from mnemo.agentes.especializados import (
 )
 from mnemo.config import Config, DEFAULTS
 from mnemo.cli.ui import ChatUI
+from mnemo.composicao import montar_memoria
+from rich.markup import escape
 from rich.panel import Panel
 
 # Máximo de iterações de tool-calling por turno do utilizador
@@ -180,47 +182,24 @@ def construir_memoria(
     A tabela ``vetores`` usa chave ``(hash, modelo, dim)``, pelo que alternar
     entre NVIDIA e local preserva os vetores já calculados de ambos os modos.
     """
-    import sqlite3
-    from typing import cast
-    from mnemo.memoria import definir_modelo_emb
-
-    definir_modelo_emb(
-        cast(sqlite3.Connection, vault.indexador.con),
-        provider.modelo,
-        provider.dim,
-    )
-    indice = IndiceVetorial(provider.dim)
-    rows = vault.indexador.con.execute(
-        "SELECT hash, vetor FROM vetores WHERE modelo = ? AND dim = ?",
-        (provider.modelo, provider.dim),
-    ).fetchall()
-    if rows:
-        import numpy as np
-        hashes = [r[0] for r in rows]
-        vecs = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
-        indice.carregar(hashes, vecs)
-
-    retain = Retain(
+    pesos = config.get("pesos_rrf", "1.0,1.0")
+    retain, recall = montar_memoria(
         vault.armazenamento.perms,
         vault.armazenamento,
         vault.indexador,
         provider,
-        provider.modelo,
-        provider.dim,
-        trecho_tokens_alvo=config.get("trecho_tokens"),
-        chars_por_token=config.get("chars_por_token"),
+        opcoes_retain={
+            "trecho_tokens_alvo": config.get("trecho_tokens"),
+            "chars_por_token": config.get("chars_por_token"),
+        },
+        opcoes_recall={
+            "pesos_rrf": tuple(map(float, pesos.split(","))) if isinstance(pesos, str) else pesos,
+            "candidatos_por_pesquisa": config.get("candidatos"),
+            "max_trechos_por_nota": config.get("max_trechos_por_nota"),
+            "chars_por_token": config.get("chars_por_token"),
+        },
     )
-    pesos = config.get("pesos_rrf", "1.0,1.0")
-    recall = Recall(
-        vault.indexador,
-        vault.armazenamento.perms,
-        provider,
-        indice,
-        pesos_rrf=tuple(map(float, pesos.split(","))) if isinstance(pesos, str) else pesos,  # type: ignore[arg-type]
-        candidatos_por_pesquisa=config.get("candidatos"),
-        max_trechos_por_nota=config.get("max_trechos_por_nota"),
-        chars_por_token=config.get("chars_por_token"),
-    )
+    indice = retain._indice_vetorial
     return indice, retain, recall, Reflect()
 
 
@@ -405,14 +384,19 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
 
 
 def _gravar_ou_avisar(
-    ui: ChatUI, mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str, titulo: str | None
+    ui: ChatUI, mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str, titulo: str | None,
+    ja_gravado: list[Any],
 ) -> bool:
     """Grava o histórico; devolve False (com aviso) em vez de rebentar."""
+    conversa = [(m["role"], m.get("content")) for m in mensagens if m["role"] != "system"]
+    if ja_gravado == [conversa]:
+        return True  # p. ex. /salvar seguido de sair
     try:
         _salvar_historico(mensagens, raiz_vault, modelo, titulo)
     except (RuntimeError, OSError) as e:
         ui.console.print(f"[error]{e}[/error]")
         return False
+    ja_gravado[:] = [conversa]
     return True
 
 
@@ -626,13 +610,14 @@ def main() -> None:
         # Título da conversa (extraído da 1.ª pergunta do utilizador)
         conversa_titulo = None
         primeira_msg = True
+        ja_gravado: list[Any] = []
 
         while True:
             # Verifica se foi pedido shutdown (signal handler ou except)
             if shutdown_requested:
                 if ui.confirm("\nSair e gravar histórico?"):
                     ui.console.print("\n[Saindo... a gravar histórico]")
-                    if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo) \
+                    if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo, ja_gravado) \
                             or ui.confirm("Sair sem gravar?"):
                         break
                     shutdown_requested = False
@@ -657,1278 +642,1278 @@ def main() -> None:
             if not texto:
                 continue
 
-            low = texto.lower()
-            if low in {"sair", "exit", "quit"}:
-                ui.console.print("[Saindo... a gravar histórico]")
-                if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo) \
-                        or ui.confirm("Sair sem gravar?"):
-                    break
-                continue
-
-            # Primeira verificação de estado (1 tentativa) antes de qualquer pedido de memória
-            if estado.por_verificar:
-                avaliar_estado(confirmar_llm=True)
-
-            # Recall automático (memória) antes de processar a mensagem
-            from dataclasses import replace as _replace
-            t0 = time.monotonic()
-            metrica = MetricaTurno(
-                modelo=nome_modelo,
-                estado=estado,
-                em_curso=True,
-            )
-            contexto_memoria = None
-            if memoria_auto and recall and reflect:
-                budget = config.get("budget_tokens", 2000)
-                resultados = recall.recall(texto, k=8, budget_tokens=budget)
-                if resultados:
-                    metrica = _replace(metrica, recall_trechos=len(resultados))
-                    contexto_memoria = reflect.construir_contexto(texto, resultados, budget)
-                    # Injeta contexto no system message temporariamente
-                    mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
-
-            if texto == "/salvar":
-                if not any(m["role"] == "user" for m in mensagens):
-                    ui.console.print("[muted]Ainda não há conversa para gravar.[/muted]")
-                elif _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo):
-                    ui.console.print("[success]Conversa gravada em historico/[/success]\n")
-                continue
-
-            if texto.startswith("/historico"):
-                # Parse flags: --since YYYY-MM-DD --until YYYY-MM-DD --model <modelo>
-                parts = shlex.split(texto)
-                
-                # Extrai flags
-                since = None
-                until = None
-                model = None
-                subcommand = None
-                subcommand_arg = None
-                
-                i = 1  # pula "/historico"
-                while i < len(parts):
-                    if parts[i] == "--since" and i + 1 < len(parts):
-                        since = parts[i + 1]
-                        i += 2
-                    elif parts[i] == "--until" and i + 1 < len(parts):
-                        until = parts[i + 1]
-                        i += 2
-                    elif parts[i] == "--model" and i + 1 < len(parts):
-                        model = parts[i + 1]
-                        i += 2
-                    elif parts[i] in ("search", "load", "export", "import", "limpar"):
-                        subcommand = parts[i]
-                        if i + 1 < len(parts):
-                            subcommand_arg = parts[i + 1]
-                        i += 2
-                    else:
-                        i += 1
-                
-                if subcommand == "search" and subcommand_arg:
-                    ui.search_history(vault_path, subcommand_arg)
-                elif subcommand == "load" and subcommand_arg:
-                    loaded = ui.load_history_session(vault_path, subcommand_arg)
-                    if loaded:
-                        mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
-                        ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
-                elif subcommand == "export" and subcommand_arg:
-                    ui.export_history(vault_path, subcommand_arg, since=since, until=until, model=model)
-                elif subcommand == "import" and subcommand_arg:
-                    ui.import_history(vault_path, subcommand_arg)
-                elif subcommand == "limpar":
-                    if not ui.confirm("Apagar TODO o histórico? Esta ação não pode ser desfeita."):
-                        continue
-                    try:
-                        with FerramentasVault(vault_path) as ferramentas:
-                            resultado = ferramentas.executar("list_files", {"pasta": "historico"})
-                            if resultado["ok"] and resultado["notas"]:
-                                for nota in resultado["notas"]:
-                                    ferramentas.executar("delete_note", {"caminho": nota["caminho"]})
-                                ui.console.print(f"[success]Histórico limpo: {len(resultado['notas'])} sessões eliminadas.[/success]")
-                            else:
-                                ui.console.print("[muted]Histórico já está vazio.[/muted]")
-                    except Exception as e:
-                        ui.console.print(f"[error]Erro ao limpar histórico: {e}[/error]")
-                elif subcommand is None:
-                    # Modo interativo (TUI) ou lista simples
-                    if since or until or model:
-                        # Lista filtrada (não interativa)
-                        ui.show_history_list(vault_path, since=since, until=until, model=model, limit=20)
-                    else:
-                        # Modo interativo (TUI)
-                        selected = ui.show_history_interactive(vault_path)
-                        if selected:
-                            loaded = ui.load_history_session(vault_path, selected)
-                            if loaded:
-                                mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
-                                ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
-                else:
-                    ui.console.print("[warning]Uso:[/warning] /historico [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--model <modelo]]  |  /historico search <termo>  |  /historico load <id>  |  /historico export <arquivo.json> [--since ...] [--until ...] [--model ...]  |  /historico import <arquivo.json>")
-                continue
-
-            if texto.startswith("/tag"):
-                parts = shlex.split(texto)
-                if len(parts) < 3:
-                    ui.console.print("[warning]Uso:[/warning] /tag <caminho> add|remove|set <tag1> [tag2] ...")
+            inicio_turno = len(mensagens)
+            try:
+                low = texto.lower()
+                if low in {"sair", "exit", "quit"}:
+                    ui.console.print("[Saindo... a gravar histórico]")
+                    if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo, ja_gravado) \
+                            or ui.confirm("Sair sem gravar?"):
+                        break
                     continue
-                caminho = parts[1]
-                acao = parts[2]
-                tags = parts[3:] if len(parts) > 3 else []
-                if acao not in ("add", "remove", "set"):
-                    ui.console.print("[warning]Ação inválida:[/warning] use add, remove ou set")
-                    continue
-                try:
-                    with FerramentasVault(vault_path) as ferramentas:
-                        if acao == "add":
-                            for tag in tags:
-                                novas = ferramentas.armazenamento.adicionar_tag(caminho, tag)
-                            ui.console.print(f"[success]Tags adicionadas:[/success] {', '.join(novas)}")
-                        elif acao == "remove":
-                            for tag in tags:
-                                novas = ferramentas.armazenamento.remover_tag(caminho, tag)
-                            ui.console.print(f"[success]Tags removidas:[/success] {', '.join(novas)}")
-                        elif acao == "set":
-                            novas = ferramentas.armazenamento.substituir_tags(caminho, tags)
-                            ui.console.print(f"[success]Tags definidas:[/success] {', '.join(novas)}")
-                except FileNotFoundError:
-                    ui.console.print("[error]Nota não encontrada.[/error]")
-                except PermissaoNegada as e:
-                    ui.console.print(f"[error]{e}[/error]")
-                except Exception as e:
-                    ui.console.print(f"[error]Erro ao manipular tags: {e}[/error]")
-                continue
 
-            if texto.startswith("/tags"):
-                parts = shlex.split(texto)
-                pasta = None
-                prefixo = None
-                i = 1
-                while i < len(parts):
-                    if parts[i] == "--pasta" and i + 1 < len(parts):
-                        pasta = parts[i + 1]
-                        i += 2
-                    elif parts[i] == "--prefixo" and i + 1 < len(parts):
-                        prefixo = parts[i + 1]
-                        i += 2
-                    else:
-                        i += 1
-                try:
-                    with FerramentasVault(vault_path) as ferramentas:
-                        resultado = ferramentas.executar("list_tags", {"pasta": pasta, "prefixo": prefixo})
-                        if resultado["ok"]:
-                            if resultado["tags"]:
-                                ui.console.print(f"[info]Tags ({resultado['total']} únicas):[/info]")
-                                for t in resultado["tags"]:
-                                    ui.console.print(f"  {t['tag']} ({t['count']})")
-                            else:
-                                ui.console.print("[muted]Nenhuma tag encontrada.[/muted]")
-                        else:
-                            ui.console.print(f"[error]{resultado['erro']}[/error]")
-                except Exception as e:
-                    ui.console.print(f"[error]Erro ao listar tags: {e}[/error]")
-                continue
+                # Primeira verificação de estado (1 tentativa) antes de qualquer pedido de memória
+                if estado.por_verificar:
+                    avaliar_estado(confirmar_llm=True)
 
-            if texto == "/limpar":
-                ui.clear()
-                continue
-
-            if texto == "/new":
-                # Nova conversa: mantém system message, limpa o resto
-                mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
-                token_counter = TokenCounter()
-                conversa_titulo = None
-                primeira_msg = True
-                ui.console.print("[success]Nova conversa iniciada.[/success]\n")
-                continue
-
-            if texto.startswith("/delete"):
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /delete <id_da_sessao>")
-                    ui.console.print("[muted]Use /historico para ver IDs disponíveis.[/muted]")
-                    continue
-                session_id = parts[1]
-                try:
-                    with FerramentasVault(vault_path) as ferramentas:
-                        # Tenta apagar o ficheiro de histórico
-                        resultado = ferramentas.executar("delete_note", {"caminho": f"historico/{session_id}.md"})
-                        if resultado["ok"]:
-                            ui.console.print(f"[success]Sessão {session_id} eliminada.[/success]")
-                        else:
-                            ui.console.print(f"[error]{resultado['erro']}[/error]")
-                except Exception as e:
-                    ui.console.print(f"[error]Erro ao eliminar sessão: {e}[/error]")
-                continue
-
-            if texto == "/status":
-                ui.show_status(
-                    vault_path,
-                    cliente,
-                    config,
+                # Recall automático (memória) antes de processar a mensagem
+                from dataclasses import replace as _replace
+                t0 = time.monotonic()
+                metrica = MetricaTurno(
+                    modelo=nome_modelo,
                     estado=estado,
-                    provider=provider,
-                    git_store=git_store,
+                    em_curso=True,
                 )
-                continue
+                contexto_memoria = None
+                if memoria_auto and recall and reflect and not texto.startswith("/"):
+                    budget = config.get("budget_tokens", 2000)
+                    resultados = recall.recall(texto, k=8, budget_tokens=budget)
+                    if resultados:
+                        metrica = _replace(metrica, recall_trechos=len(resultados))
+                        contexto_memoria = reflect.construir_contexto(texto, resultados, budget)
+                        # Injeta contexto no system message temporariamente
+                        mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
 
-            if texto == "/offline":
-                offline_forcado = True
-                if provider is not None:
-                    provider.forcar_local()
-                definir_estado("offline", "modo local forçado")
-                reconstruir_memoria_se_ativa()
-                continue
-
-            if texto == "/online":
-                offline_forcado = False
-                modelo_antes = provider.modelo if provider is not None else None
-                if provider is not None:
-                    provider.reativar()
-                avaliar_estado(confirmar_llm=True, forcar=True)
-                if provider is not None and provider.modelo != modelo_antes:
-                    reconstruir_memoria_se_ativa()
-                ui.mostrar_estado(estado, detalhe=estado.motivo)
-                continue
-
-            if texto == "/ajuda":
-                ui.console.print(Panel(
-                    "NAVEGAÇÃO & HISTÓRICO\n"
-                    "  /historico                    # TUI interativa (↑↓, Enter=carregar, q=sair)\n"
-                    "  /historico --since 2026-01-01 # TUI filtrada por data\n"
-                    "  /historico --model nemotron   # TUI filtrada por modelo\n"
-                    "  /historico search python      # Busca textual com preview\n"
-                    "  /historico load 2026-09-27    # Carrega sessão e continua conversa\n"
-                    "  /historico export backup.json # Exporta tudo para JSON\n"
-                    "  /historico export b.json --since 2026-01-01  # Exporta filtrado\n"
-                    "  /historico import backup.json # Importa (pula duplicados)\n\n"
-                    "VAULT & CONFIG\n"
-                    "  /vault                        # Mostra vault atual\n"
-                    "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
-                    "  /status                       # Estado completo do sistema\n"
-                    "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
-                    "  /config                       # Mostra config\n"
-                    "  /config theme dark            # Tema escuro\n"
-                    "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
-                    "  /config vault ~/meu-vault     # Vault padrão\n"
-                    "  /config timeout 60            # Timeout 60s\n"
-                    "  /config fallback m1,m2        # Modelos fallback\n"
-                    "  /config reset                 # Reset para padrões\n\n"
-                    "TAGS\n"
-                    "  /tag <caminho> add <tag1> [tag2]  # Adiciona tag(s)\n"
-                    "  /tag <caminho> remove <tag>       # Remove tag\n"
-                    "  /tag <caminho> set <tag1> [tag2]  # Substitui todas\n"
-                    "  /tags                           # Lista todas as tags\n"
-                    "  /tags --pasta projetos           # Filtra por pasta\n"
-                    "  /tags --prefixo trab             # Autocomplete por prefixo\n\n"
-                    "MODELO\n"
-                    "  /modelo nvidia/nemotron-3-ultra  # Troca modelo (sessão)\n\n"
-                    "NOTAS (usam autocomplete Tab)\n"
-                    "  create_note projetos/plano.md     # Cria nota\n"
-                    "  read_note projetos/plano.md       # Lê nota\n"
-                    "  append_to_note projetos/plano.md  # Anexa conteúdo\n"
-                    "  search python                     # Busca semântica\n"
-                    "  list_files projetos/              # Lista pasta\n\n"
-                    "CONVERSA\n"
-                    "  /new                  # Nova conversa (limpa histórico atual)\n"
-                    "  /delete <id>          # Elimina sessão do histórico\n"
-                    "  /historico limpar     # Apaga TODO o histórico (confirmação)\n\n"
-                    "OUTROS\n"
-                    "  /salvar              # Checkpoint em historico/\n"
-                    "  /limpar              # Limpa ecrã\n"
-                    "  sair / exit / quit   # Sai (auto-save)\n"
-                    "  Ctrl+C               # Pergunta confirmação (2x = força saída)",
-                    title="Ajuda", border_style="info"))
-                continue
-
-            if texto.startswith("/modelo "):
-                novo = texto.split(" ", 1)[1].strip()
-                try:
-                    cliente = ClienteNVIDIA(modelo=novo)
-                    nome_modelo = novo
-                    ui.console.print(f"[success]Modelo alterado para:[/success] [info]{novo}[/info]\n")
-                except ErroModeloNVIDIA as e:
-                    ui.print_error(f"Erro ao trocar modelo: {e}")
-                continue
-
-            if texto.startswith("/vault"):
-                parts = texto.split()
-                if len(parts) == 1:
-                    ui.console.print(f"[info]Vault atual:[/info] {vault_path}")
-                else:
-                    novo_vault = parts[1]
-                    ui.console.print(f"[info]A trocar vault para {novo_vault}...[/info]")
-                    # reinicia loop com novo vault (simples: reinicia processo)
-                    ui.console.print("[warning]Reinicie o programa com --vault <path>[/warning]")
-                continue
-
-            if texto.startswith("/config"):
-                parts = texto.split()
-                if len(parts) == 1:
-                    ui.show_config()
-                elif parts[1] == "theme" and len(parts) == 3:
-                    ui.set_config("theme", parts[2])
-                elif parts[1] == "model" and len(parts) == 3:
-                    ui.set_config("model_default", parts[2])
-                    ui.console.print("[info]Modelo padrão alterado. Reiniciará na próxima sessão.[/info]")
-                elif parts[1] == "vault" and len(parts) == 3:
-                    ui.set_config("vault_default", parts[2])
-                    ui.console.print("[info]Vault padrão alterado. Reiniciará na próxima sessão.[/info]")
-                elif parts[1] == "timeout" and len(parts) == 3:
-                    try:
-                        ui.set_config("timeout", parts[2])
-                    except ValueError:
-                        ui.print_error("Timeout deve ser um número inteiro (segundos)")
-                elif parts[1] == "fallback" and len(parts) >= 3:
-                    models = [m.strip() for m in " ".join(parts[2:]).split(",")]
-                    ui.set_config("fallback_models", ",".join(models))
-                elif parts[1] == "tokens" and len(parts) == 3:
-                    if parts[2].lower() in ("on", "true", "1", "yes"):
-                        ui.set_config("show_tokens", "true")
-                        ui.console.print("[success]Contador de tokens ativado.[/success]")
-                    elif parts[2].lower() in ("off", "false", "0", "no"):
-                        ui.set_config("show_tokens", "false")
-                        ui.console.print("[success]Contador de tokens desativado.[/success]")
-                    else:
-                        ui.print_error("Uso: /config tokens on|off")
-                elif parts[1] == "offline" and len(parts) == 3:
-                    if parts[2].lower() in ("on", "true", "1", "yes"):
-                        ui.set_config("offline_forcado", "true")
-                        ui.console.print("[success]Modo offline forçado ativado (aplica-se ao próximo arranque).[/success]")
-                    elif parts[2].lower() in ("off", "false", "0", "no"):
-                        ui.set_config("offline_forcado", "false")
-                        ui.console.print("[success]Modo offline forçado desativado (aplica-se ao próximo arranque).[/success]")
-                    else:
-                        ui.print_error("Uso: /config offline on|off")
-                elif parts[1] == "mascote" and len(parts) == 3:
-                    if parts[2].lower() in ("on", "true", "1", "yes"):
-                        ui.set_config("show_mascote", "true")
-                        ui.console.print("[success]Mascote ativado (aplica-se ao próximo arranque).[/success]")
-                    elif parts[2].lower() in ("off", "false", "0", "no"):
-                        ui.set_config("show_mascote", "false")
-                        ui.console.print("[success]Mascote desativado (aplica-se ao próximo arranque).[/success]")
-                    else:
-                        ui.print_error("Uso: /config mascote on|off")
-                elif parts[1] == "reset":
-                    ui.config.data = {**DEFAULTS}
-                    ui.config.save()
-                    ui.console.print("[success]Config resetado para padrões.[/success]")
-                else:
-                    ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config mascote on|off  |  /config offline on|off  |  /config reset")
-                continue
-
-            if texto.startswith("/memoria"):
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert provider is not None
-                assert indice is not None
-                assert retain is not None
-                parts = shlex.split(texto)
-                if len(parts) == 1:
-                    # Status da memória
-                    ui.console.print("[info]Memória:[/info]")
-                    ui.console.print(f"  Modelo: {provider.modelo}")
-                    ui.console.print(f"  Dimensão: {provider.dim}")
-                    ui.console.print(f"  Vetores indexados: {indice.n}")
-                    ui.console.print(f"  Budget tokens: {config.get('budget_tokens')}")
-                    ui.console.print(f"  RRF pesos: {config.get('pesos_rrf')}")
-                    continue
-                sub = parts[1]
-                if sub == "reindex":
-                    ui.console.print("[info]Reindexando vault...[/info]")
-                    rel = retain.retain_vault()
-                    ui.console.print(f"  Novas: {rel.novas}, Atualizadas: {rel.atualizadas}, Inalteradas: {rel.inalteradas}, Removidas: {rel.removidas}")
-                    ui.console.print(f"  Trechos: {rel.trechos_novos}, Embeddings: {rel.embeddings_novos}")
-                    if rel.embeddings_pendentes:
-                        ui.console.print(f"  [warning]Embeddings pendentes: {len(rel.embeddings_pendentes)}[/warning]")
-                    # Recarrega vetores no índice
-                    rows = vault.indexador.con.execute(
-                        "SELECT hash, vetor FROM vetores WHERE modelo = ? AND dim = ?",
-                        (provider.modelo, provider.dim),
-                    ).fetchall()
-                    if rows:
-                        import numpy as np
-                        hashes = [r[0] for r in rows]
-                        vecs = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
-                        indice.carregar(hashes, vecs)
-                    continue
-                elif sub == "reparar":
-                    ui.console.print("[info]Reparando embeddings pendentes...[/info]")
-                    rel = retain.retain_vault(reparar=True)
-                    ui.console.print(f"  Embeddings recuperados: {rel.embeddings_novos}")
-                    if rel.embeddings_pendentes:
-                        ui.console.print(f"  [warning]Ainda pendentes: {len(rel.embeddings_pendentes)}[/warning]")
-                    # Recarrega vetores
-                    rows = vault.indexador.con.execute(
-                        "SELECT hash, vetor FROM vetores WHERE modelo = ? AND dim = ?",
-                        (provider.modelo, provider.dim),
-                    ).fetchall()
-                    if rows:
-                        import numpy as np
-                        hashes = [r[0] for r in rows]
-                        vecs = np.vstack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
-                        indice.carregar(hashes, vecs)
-                    continue
-                elif sub == "stats":
-                    # Estatísticas do índice
-                    total_notas = vault.indexador.con.execute("SELECT COUNT(*) FROM notas").fetchone()[0]
-                    total_trechos = vault.indexador.con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0]
-                    total_vetores = vault.indexador.con.execute("SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?", (provider.modelo, provider.dim)).fetchone()[0]
-                    ui.console.print(f"  Notas: {total_notas}")
-                    ui.console.print(f"  Trechos: {total_trechos}")
-                    ui.console.print(f"  Vetores ({provider.modelo}/{provider.dim}): {total_vetores}")
-                    continue
-                elif sub == "limpar":
-                    if not ui.confirm("Apagar TODOS os dados da memória (vetores, trechos, FTS)? Esta ação não pode ser desfeita."):
-                        continue
-                    try:
-                        with FerramentasVault(vault_path) as ferramentas:
-                            # Apaga vetores
-                            vault.indexador.con.execute("DELETE FROM vetores")
-                            # Apaga trechos e FTS
-                            vault.indexador.con.execute("DELETE FROM trechos_fts")
-                            vault.indexador.con.execute("DELETE FROM trechos")
-                            vault.indexador.con.execute("DELETE FROM notas WHERE caminho LIKE 'memoria/%'")
-                            # Sem isto o reindex julga que as notas já têm trechos.
-                            vault.indexador.con.execute("UPDATE notas SET trechos_md5 = NULL")
-                            vault.indexador.con.commit()
-                            # Limpa índice em memória
-                            indice.invalidar()
-                        ui.console.print("[success]Memória limpa completamente.[/success]")
-                    except Exception as e:
-                        ui.console.print(f"[error]Erro ao limpar memória: {e}[/error]")
-                    continue
-                else:
-                    ui.console.print("[warning]Uso:[/warning] /memoria  |  /memoria reindex  |  /memoria reparar  |  /memoria stats  |  /memoria limpar")
+                if texto == "/salvar":
+                    if not any(m["role"] == "user" for m in mensagens):
+                        ui.console.print("[muted]Ainda não há conversa para gravar.[/muted]")
+                    elif _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo, ja_gravado):
+                        ui.console.print("[success]Conversa gravada em historico/[/success]\n")
                     continue
 
-            # ==================== GIT / TEMPORAL COMMANDS ====================
-            if texto.startswith("/git "):
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /git init|commit|log|diff|branch|checkout|merge|rebase|travel|blame|bisect|branches|delete-branch")
-                    continue
+                if texto.startswith("/historico"):
+                    # Parse flags: --since YYYY-MM-DD --until YYYY-MM-DD --model <modelo>
+                    parts = shlex.split(texto)
                 
-                sub = parts[1]
-                
-                if sub == "init":
-                    commit_id = git_store.init()
-                    ui.console.print("[success]Repositório inicializado[/success]")
-                    ui.console.print(f"  Commit inicial: {commit_id[:12]}")
-                    continue
-                
-                elif sub == "commit":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git commit \"mensagem do commit\" [--autor user]")
-                        continue
-                    # Parse message and optional --autor
-                    msg_parts = shlex.split(" ".join(parts[2:]))
-                    message = msg_parts[0] if msg_parts else ""
-                    autor = "chat"
-                    if "--autor" in msg_parts:
-                        idx = msg_parts.index("--autor")
-                        if idx + 1 < len(msg_parts):
-                            autor = msg_parts[idx + 1]
-                    commit_id = git_store.commit(message, autor)
-                    ui.console.print("[success]Commit criado[/success]")
-                    ui.console.print(f"  ID: {commit_id[:12]}")
-                    ui.console.print(f"  Mensagem: {message}")
-                    continue
-                
-                elif sub == "log":
-                    # Parse optional filters: --autor, --since, --until, --limite
-                    autor = None
+                    # Extrai flags
                     since = None
                     until = None
-                    limite = 20
-                    
-                    msg_parts = parts[2:]
-                    i = 0
-                    while i < len(msg_parts):
-                        if msg_parts[i] == "--autor" and i + 1 < len(msg_parts):
-                            autor = msg_parts[i + 1]
-                            i += 2
-                        elif msg_parts[i] == "--since" and i + 1 < len(msg_parts):
-                            since = msg_parts[i + 1]
-                            i += 2
-                        elif msg_parts[i] == "--until" and i + 1 < len(msg_parts):
-                            until = msg_parts[i + 1]
-                            i += 2
-                        elif msg_parts[i] == "--limite" and i + 1 < len(msg_parts):
-                            try:
-                                limite = int(msg_parts[i + 1])
-                            except ValueError:
-                                pass
-                            i += 2
-                        else:
-                            i += 1
-                    
-                    commits = git_store.log(autor=autor, since=since, until=until, limite=limite)
-                    if not commits:
-                        ui.console.print("[muted]Nenhum commit encontrado.[/muted]")
-                    else:
-                        ui.console.print(f"[info]Histórico ({len(commits)} commits):[/info]")
-                        for c in commits:
-                            ui.console.print(f"  {c['id'][:12]} | {c['autor']} | {c['timestamp'][:19]} | {c['message'][:60]}")
-                    continue
+                    model = None
+                    subcommand = None
+                    subcommand_arg = None
                 
-                elif sub == "diff":
-                    if len(parts) < 4:
-                        ui.console.print("[warning]Uso:[/warning] /git diff <ref1> <ref2> [--arquivo <path>] [--semantico]")
-                        continue
-                    ref1 = parts[2]
-                    ref2 = parts[3]
-                    arquivo = None
-                    semantico = False
-                    
-                    msg_parts = parts[4:]
-                    i = 0
-                    while i < len(msg_parts):
-                        if msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
-                            arquivo = msg_parts[i + 1]
+                    i = 1  # pula "/historico"
+                    while i < len(parts):
+                        if parts[i] == "--since" and i + 1 < len(parts):
+                            since = parts[i + 1]
                             i += 2
-                        elif msg_parts[i] == "--semantico":
-                            semantico = True
-                            i += 1
+                        elif parts[i] == "--until" and i + 1 < len(parts):
+                            until = parts[i + 1]
+                            i += 2
+                        elif parts[i] == "--model" and i + 1 < len(parts):
+                            model = parts[i + 1]
+                            i += 2
+                        elif parts[i] in ("search", "load", "export", "import", "limpar"):
+                            subcommand = parts[i]
+                            if i + 1 < len(parts):
+                                subcommand_arg = parts[i + 1]
+                            i += 2
                         else:
                             i += 1
-                    
-                    if semantico:
-                        if not arquivo:
-                            ui.console.print("[warning]--semantico requer --arquivo <path>.[/warning]")
+                
+                    if subcommand == "search" and subcommand_arg:
+                        ui.search_history(vault_path, subcommand_arg)
+                    elif subcommand == "load" and subcommand_arg:
+                        loaded = ui.load_history_session(vault_path, subcommand_arg)
+                        if loaded:
+                            mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
+                            ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
+                    elif subcommand == "export" and subcommand_arg:
+                        ui.export_history(vault_path, subcommand_arg, since=since, until=until, model=model)
+                    elif subcommand == "import" and subcommand_arg:
+                        ui.import_history(vault_path, subcommand_arg)
+                    elif subcommand == "limpar":
+                        if not ui.confirm("Apagar TODO o histórico? Esta ação não pode ser desfeita."):
                             continue
-                        from mnemo.temporal.diff_service import diff_semantico_entre_refs
                         try:
-                            resultado = diff_semantico_entre_refs(
-                                git_store, ref1, ref2, arquivo
-                            )
+                            with FerramentasVault(vault_path) as ferramentas:
+                                resultado = ferramentas.executar("list_files", {"pasta": "historico"})
+                                if resultado["ok"] and resultado["notas"]:
+                                    for nota in resultado["notas"]:
+                                        ferramentas.executar("delete_note", {"caminho": nota["caminho"]})
+                                    ui.console.print(f"[success]Histórico limpo: {len(resultado['notas'])} sessões eliminadas.[/success]")
+                                else:
+                                    ui.console.print("[muted]Histórico já está vazio.[/muted]")
+                        except Exception as e:
+                            ui.console.print(f"[error]Erro ao limpar histórico: {e}[/error]")
+                    elif subcommand is None:
+                        # Modo interativo (TUI) ou lista simples
+                        if since or until or model:
+                            # Lista filtrada (não interativa)
+                            ui.show_history_list(vault_path, since=since, until=until, model=model, limit=20)
+                        else:
+                            # Modo interativo (TUI)
+                            selected = ui.show_history_interactive(vault_path)
+                            if selected:
+                                loaded = ui.load_history_session(vault_path, selected)
+                                if loaded:
+                                    mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
+                                    ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
+                    else:
+                        ui.console.print("[warning]Uso:[/warning] /historico [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--model <modelo]]  |  /historico search <termo>  |  /historico load <id>  |  /historico export <arquivo.json> [--since ...] [--until ...] [--model ...]  |  /historico import <arquivo.json>")
+                    continue
+
+                if texto.startswith("/tag"):
+                    parts = shlex.split(texto)
+                    if len(parts) < 3:
+                        ui.console.print("[warning]Uso:[/warning] /tag <caminho> add|remove|set <tag1> [tag2] ...")
+                        continue
+                    caminho = parts[1]
+                    acao = parts[2]
+                    tags = parts[3:] if len(parts) > 3 else []
+                    if acao not in ("add", "remove", "set"):
+                        ui.console.print("[warning]Ação inválida:[/warning] use add, remove ou set")
+                        continue
+                    try:
+                        with FerramentasVault(vault_path) as ferramentas:
+                            if acao == "add":
+                                for tag in tags:
+                                    novas = ferramentas.armazenamento.adicionar_tag(caminho, tag)
+                                ui.console.print(f"[success]Tags adicionadas:[/success] {', '.join(novas)}")
+                            elif acao == "remove":
+                                for tag in tags:
+                                    novas = ferramentas.armazenamento.remover_tag(caminho, tag)
+                                ui.console.print(f"[success]Tags removidas:[/success] {', '.join(novas)}")
+                            elif acao == "set":
+                                novas = ferramentas.armazenamento.substituir_tags(caminho, tags)
+                                ui.console.print(f"[success]Tags definidas:[/success] {', '.join(novas)}")
+                    except FileNotFoundError:
+                        ui.console.print("[error]Nota não encontrada.[/error]")
+                    except PermissaoNegada as e:
+                        ui.console.print(f"[error]{e}[/error]")
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao manipular tags: {e}[/error]")
+                    continue
+
+                if texto.startswith("/tags"):
+                    parts = shlex.split(texto)
+                    pasta = None
+                    prefixo = None
+                    i = 1
+                    while i < len(parts):
+                        if parts[i] == "--pasta" and i + 1 < len(parts):
+                            pasta = parts[i + 1]
+                            i += 2
+                        elif parts[i] == "--prefixo" and i + 1 < len(parts):
+                            prefixo = parts[i + 1]
+                            i += 2
+                        else:
+                            i += 1
+                    try:
+                        with FerramentasVault(vault_path) as ferramentas:
+                            resultado = ferramentas.executar("list_tags", {"pasta": pasta, "prefixo": prefixo})
+                            if resultado["ok"]:
+                                if resultado["tags"]:
+                                    ui.console.print(f"[info]Tags ({resultado['total']} únicas):[/info]")
+                                    for t in resultado["tags"]:
+                                        ui.console.print(f"  {t['tag']} ({t['count']})")
+                                else:
+                                    ui.console.print("[muted]Nenhuma tag encontrada.[/muted]")
+                            else:
+                                ui.console.print(f"[error]{resultado['erro']}[/error]")
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao listar tags: {e}[/error]")
+                    continue
+
+                if texto == "/limpar":
+                    ui.clear()
+                    continue
+
+                if texto == "/new":
+                    # Nova conversa: mantém system message, limpa o resto
+                    mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
+                    token_counter = TokenCounter()
+                    conversa_titulo = None
+                    primeira_msg = True
+                    ui.console.print("[success]Nova conversa iniciada.[/success]\n")
+                    continue
+
+                if texto.startswith("/delete"):
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /delete <id_da_sessao>")
+                        ui.console.print("[muted]Use /historico para ver IDs disponíveis.[/muted]")
+                        continue
+                    session_id = parts[1]
+                    try:
+                        with FerramentasVault(vault_path) as ferramentas:
+                            # Tenta apagar o ficheiro de histórico
+                            resultado = ferramentas.executar("delete_note", {"caminho": f"historico/{session_id}.md"})
+                            if resultado["ok"]:
+                                ui.console.print(f"[success]Sessão {session_id} eliminada.[/success]")
+                            else:
+                                ui.console.print(f"[error]{resultado['erro']}[/error]")
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao eliminar sessão: {e}[/error]")
+                    continue
+
+                if texto == "/status":
+                    ui.show_status(
+                        vault_path,
+                        cliente,
+                        config,
+                        estado=estado,
+                        provider=provider,
+                        git_store=git_store,
+                    )
+                    continue
+
+                if texto == "/offline":
+                    offline_forcado = True
+                    if provider is not None:
+                        provider.forcar_local()
+                    definir_estado("offline", "modo local forçado")
+                    reconstruir_memoria_se_ativa()
+                    continue
+
+                if texto == "/online":
+                    offline_forcado = False
+                    modelo_antes = provider.modelo if provider is not None else None
+                    if provider is not None:
+                        provider.reativar()
+                    avaliar_estado(confirmar_llm=True, forcar=True)
+                    if provider is not None and provider.modelo != modelo_antes:
+                        reconstruir_memoria_se_ativa()
+                    ui.mostrar_estado(estado, detalhe=estado.motivo)
+                    continue
+
+                if texto == "/ajuda":
+                    ui.console.print(Panel(
+                        "NAVEGAÇÃO & HISTÓRICO\n"
+                        "  /historico                    # TUI interativa (↑↓, Enter=carregar, q=sair)\n"
+                        "  /historico --since 2026-01-01 # TUI filtrada por data\n"
+                        "  /historico --model nemotron   # TUI filtrada por modelo\n"
+                        "  /historico search python      # Busca textual com preview\n"
+                        "  /historico load 2026-09-27    # Carrega sessão e continua conversa\n"
+                        "  /historico export backup.json # Exporta tudo para JSON\n"
+                        "  /historico export b.json --since 2026-01-01  # Exporta filtrado\n"
+                        "  /historico import backup.json # Importa (pula duplicados)\n\n"
+                        "VAULT & CONFIG\n"
+                        "  /vault                        # Mostra vault atual\n"
+                        "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
+                        "  /status                       # Estado completo do sistema\n"
+                        "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
+                        "  /config                       # Mostra config\n"
+                        "  /config theme dark            # Tema escuro\n"
+                        "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
+                        "  /config vault ~/meu-vault     # Vault padrão\n"
+                        "  /config timeout 60            # Timeout 60s\n"
+                        "  /config fallback m1,m2        # Modelos fallback\n"
+                        "  /config reset                 # Reset para padrões\n\n"
+                        "TAGS\n"
+                        "  /tag <caminho> add <tag1> [tag2]  # Adiciona tag(s)\n"
+                        "  /tag <caminho> remove <tag>       # Remove tag\n"
+                        "  /tag <caminho> set <tag1> [tag2]  # Substitui todas\n"
+                        "  /tags                           # Lista todas as tags\n"
+                        "  /tags --pasta projetos           # Filtra por pasta\n"
+                        "  /tags --prefixo trab             # Autocomplete por prefixo\n\n"
+                        "MODELO\n"
+                        "  /modelo nvidia/nemotron-3-ultra  # Troca modelo (sessão)\n\n"
+                        "NOTAS (usam autocomplete Tab)\n"
+                        "  create_note projetos/plano.md     # Cria nota\n"
+                        "  read_note projetos/plano.md       # Lê nota\n"
+                        "  append_to_note projetos/plano.md  # Anexa conteúdo\n"
+                        "  search python                     # Busca semântica\n"
+                        "  list_files projetos/              # Lista pasta\n\n"
+                        "CONVERSA\n"
+                        "  /new                  # Nova conversa (limpa histórico atual)\n"
+                        "  /delete <id>          # Elimina sessão do histórico\n"
+                        "  /historico limpar     # Apaga TODO o histórico (confirmação)\n\n"
+                        "OUTROS\n"
+                        "  /salvar              # Checkpoint em historico/\n"
+                        "  /limpar              # Limpa ecrã\n"
+                        "  sair / exit / quit   # Sai (auto-save)\n"
+                        "  Ctrl+C               # Pergunta confirmação (2x = força saída)",
+                        title="Ajuda", border_style="info"))
+                    continue
+
+                if texto.startswith("/modelo "):
+                    novo = texto.split(" ", 1)[1].strip()
+                    try:
+                        cliente = ClienteNVIDIA(modelo=novo)
+                        nome_modelo = novo
+                        ui.console.print(f"[success]Modelo alterado para:[/success] [info]{novo}[/info]\n")
+                    except ErroModeloNVIDIA as e:
+                        ui.print_error(f"Erro ao trocar modelo: {e}")
+                    continue
+
+                if texto.startswith("/vault"):
+                    parts = texto.split()
+                    if len(parts) == 1:
+                        ui.console.print(f"[info]Vault atual:[/info] {vault_path}")
+                    else:
+                        novo_vault = parts[1]
+                        ui.console.print(f"[info]A trocar vault para {novo_vault}...[/info]")
+                        # reinicia loop com novo vault (simples: reinicia processo)
+                        ui.console.print("[warning]Reinicie o programa com --vault <path>[/warning]")
+                    continue
+
+                if texto.startswith("/config"):
+                    parts = texto.split()
+                    if len(parts) == 1:
+                        ui.show_config()
+                    elif parts[1] == "theme" and len(parts) == 3:
+                        ui.set_config("theme", parts[2])
+                    elif parts[1] == "model" and len(parts) == 3:
+                        ui.set_config("model_default", parts[2])
+                        ui.console.print("[info]Modelo padrão alterado. Reiniciará na próxima sessão.[/info]")
+                    elif parts[1] == "vault" and len(parts) == 3:
+                        ui.set_config("vault_default", parts[2])
+                        ui.console.print("[info]Vault padrão alterado. Reiniciará na próxima sessão.[/info]")
+                    elif parts[1] == "timeout" and len(parts) == 3:
+                        try:
+                            ui.set_config("timeout", parts[2])
+                        except ValueError:
+                            ui.print_error("Timeout deve ser um número inteiro (segundos)")
+                    elif parts[1] == "fallback" and len(parts) >= 3:
+                        models = [m.strip() for m in " ".join(parts[2:]).split(",")]
+                        ui.set_config("fallback_models", ",".join(models))
+                    elif parts[1] == "tokens" and len(parts) == 3:
+                        if parts[2].lower() in ("on", "true", "1", "yes"):
+                            ui.set_config("show_tokens", "true")
+                            ui.console.print("[success]Contador de tokens ativado.[/success]")
+                        elif parts[2].lower() in ("off", "false", "0", "no"):
+                            ui.set_config("show_tokens", "false")
+                            ui.console.print("[success]Contador de tokens desativado.[/success]")
+                        else:
+                            ui.print_error("Uso: /config tokens on|off")
+                    elif parts[1] == "offline" and len(parts) == 3:
+                        if parts[2].lower() in ("on", "true", "1", "yes"):
+                            ui.set_config("offline_forcado", "true")
+                            ui.console.print("[success]Modo offline forçado ativado (aplica-se ao próximo arranque).[/success]")
+                        elif parts[2].lower() in ("off", "false", "0", "no"):
+                            ui.set_config("offline_forcado", "false")
+                            ui.console.print("[success]Modo offline forçado desativado (aplica-se ao próximo arranque).[/success]")
+                        else:
+                            ui.print_error("Uso: /config offline on|off")
+                    elif parts[1] == "mascote" and len(parts) == 3:
+                        if parts[2].lower() in ("on", "true", "1", "yes"):
+                            ui.set_config("show_mascote", "true")
+                            ui.console.print("[success]Mascote ativado (aplica-se ao próximo arranque).[/success]")
+                        elif parts[2].lower() in ("off", "false", "0", "no"):
+                            ui.set_config("show_mascote", "false")
+                            ui.console.print("[success]Mascote desativado (aplica-se ao próximo arranque).[/success]")
+                        else:
+                            ui.print_error("Uso: /config mascote on|off")
+                    elif parts[1] == "reset":
+                        ui.config.data = {**DEFAULTS}
+                        ui.config.save()
+                        ui.console.print("[success]Config resetado para padrões.[/success]")
+                    else:
+                        ui.console.print("[warning]Uso:[/warning] /config  |  /config theme dark|light|auto  |  /config model <id>  |  /config vault <path>  |  /config timeout <seg>  |  /config fallback <model1,model2,...>  |  /config tokens on|off  |  /config mascote on|off  |  /config offline on|off  |  /config reset")
+                    continue
+
+                if texto.startswith("/memoria"):
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert provider is not None
+                    assert indice is not None
+                    assert retain is not None
+                    parts = shlex.split(texto)
+                    if len(parts) == 1:
+                        # Status da memória
+                        ui.console.print("[info]Memória:[/info]")
+                        ui.console.print(f"  Modelo: {provider.modelo}")
+                        ui.console.print(f"  Dimensão: {provider.dim}")
+                        ui.console.print(f"  Vetores indexados: {indice.n}")
+                        ui.console.print(f"  Budget tokens: {config.get('budget_tokens')}")
+                        ui.console.print(f"  RRF pesos: {config.get('pesos_rrf')}")
+                        continue
+                    sub = parts[1]
+                    if sub == "reindex":
+                        ui.console.print("[info]Reindexando vault...[/info]")
+                        rel = retain.retain_vault()
+                        ui.console.print(f"  Novas: {rel.novas}, Atualizadas: {rel.atualizadas}, Inalteradas: {rel.inalteradas}, Removidas: {rel.removidas}")
+                        ui.console.print(f"  Trechos: {rel.trechos_novos}, Embeddings: {rel.embeddings_novos}")
+                        if rel.embeddings_pendentes:
+                            ui.console.print(f"  [warning]Embeddings pendentes: {len(rel.embeddings_pendentes)}[/warning]")
+                        continue
+                    elif sub == "reparar":
+                        ui.console.print("[info]Reparando embeddings pendentes...[/info]")
+                        rel = retain.retain_vault(reparar=True)
+                        ui.console.print(f"  Embeddings recuperados: {rel.embeddings_novos}")
+                        if rel.embeddings_pendentes:
+                            ui.console.print(f"  [warning]Ainda pendentes: {len(rel.embeddings_pendentes)}[/warning]")
+                        continue
+                    elif sub == "stats":
+                        # Estatísticas do índice
+                        total_notas = vault.indexador.con.execute("SELECT COUNT(*) FROM notas").fetchone()[0]
+                        total_trechos = vault.indexador.con.execute("SELECT COUNT(*) FROM trechos").fetchone()[0]
+                        total_vetores = vault.indexador.con.execute("SELECT COUNT(*) FROM vetores WHERE modelo = ? AND dim = ?", (provider.modelo, provider.dim)).fetchone()[0]
+                        ui.console.print(f"  Notas: {total_notas}")
+                        ui.console.print(f"  Trechos: {total_trechos}")
+                        ui.console.print(f"  Vetores ({provider.modelo}/{provider.dim}): {total_vetores}")
+                        continue
+                    elif sub == "limpar":
+                        if not ui.confirm("Apagar TODOS os dados da memória (vetores, trechos, FTS)? Esta ação não pode ser desfeita."):
+                            continue
+                        try:
+                            with FerramentasVault(vault_path) as ferramentas:
+                                # Apaga vetores
+                                vault.indexador.con.execute("DELETE FROM vetores")
+                                # Apaga trechos e FTS
+                                vault.indexador.con.execute("DELETE FROM trechos_fts")
+                                vault.indexador.con.execute("DELETE FROM trechos")
+                                vault.indexador.con.execute("DELETE FROM notas WHERE caminho LIKE 'memoria/%'")
+                                # Sem isto o reindex julga que as notas já têm trechos.
+                                vault.indexador.con.execute("UPDATE notas SET trechos_md5 = NULL")
+                                vault.indexador.con.commit()
+                                # Limpa índice em memória
+                                indice.invalidar()
+                            ui.console.print("[success]Memória limpa completamente.[/success]")
+                        except Exception as e:
+                            ui.console.print(f"[error]Erro ao limpar memória: {e}[/error]")
+                        continue
+                    else:
+                        ui.console.print("[warning]Uso:[/warning] /memoria  |  /memoria reindex  |  /memoria reparar  |  /memoria stats  |  /memoria limpar")
+                        continue
+
+                # ==================== GIT / TEMPORAL COMMANDS ====================
+                if texto.startswith("/git "):
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /git init|commit|log|diff|branch|checkout|merge|rebase|travel|blame|bisect|branches|delete-branch")
+                        continue
+                
+                    sub = parts[1]
+                
+                    if sub == "init":
+                        commit_id = git_store.init()
+                        ui.console.print("[success]Repositório inicializado[/success]")
+                        ui.console.print(f"  Commit inicial: {commit_id[:12]}")
+                        continue
+                
+                    elif sub == "commit":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git commit \"mensagem do commit\" [--autor user]")
+                            continue
+                        # Parse message and optional --autor
+                        msg_parts = shlex.split(" ".join(parts[2:]))
+                        message = msg_parts[0] if msg_parts else ""
+                        autor = "chat"
+                        if "--autor" in msg_parts:
+                            idx = msg_parts.index("--autor")
+                            if idx + 1 < len(msg_parts):
+                                autor = msg_parts[idx + 1]
+                        commit_id = git_store.commit(message, autor)
+                        ui.console.print("[success]Commit criado[/success]")
+                        ui.console.print(f"  ID: {commit_id[:12]}")
+                        ui.console.print(f"  Mensagem: {message}")
+                        continue
+                
+                    elif sub == "log":
+                        # Parse optional filters: --autor, --since, --until, --limite
+                        autor = None
+                        since = None
+                        until = None
+                        limite = 20
+                    
+                        msg_parts = parts[2:]
+                        i = 0
+                        while i < len(msg_parts):
+                            if msg_parts[i] == "--autor" and i + 1 < len(msg_parts):
+                                autor = msg_parts[i + 1]
+                                i += 2
+                            elif msg_parts[i] == "--since" and i + 1 < len(msg_parts):
+                                since = msg_parts[i + 1]
+                                i += 2
+                            elif msg_parts[i] == "--until" and i + 1 < len(msg_parts):
+                                until = msg_parts[i + 1]
+                                i += 2
+                            elif msg_parts[i] == "--limite" and i + 1 < len(msg_parts):
+                                try:
+                                    limite = int(msg_parts[i + 1])
+                                except ValueError:
+                                    pass
+                                i += 2
+                            else:
+                                i += 1
+                    
+                        commits = git_store.log(autor=autor, since=since, until=until, limite=limite)
+                        if not commits:
+                            ui.console.print("[muted]Nenhum commit encontrado.[/muted]")
+                        else:
+                            ui.console.print(f"[info]Histórico ({len(commits)} commits):[/info]")
+                            for c in commits:
+                                ui.console.print(f"  {c['id'][:12]} | {c['autor']} | {c['timestamp'][:19]} | {c['message'][:60]}")
+                        continue
+                
+                    elif sub == "diff":
+                        if len(parts) < 4:
+                            ui.console.print("[warning]Uso:[/warning] /git diff <ref1> <ref2> [--arquivo <path>] [--semantico]")
+                            continue
+                        ref1 = parts[2]
+                        ref2 = parts[3]
+                        arquivo = None
+                        semantico = False
+                    
+                        msg_parts = parts[4:]
+                        i = 0
+                        while i < len(msg_parts):
+                            if msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
+                                arquivo = msg_parts[i + 1]
+                                i += 2
+                            elif msg_parts[i] == "--semantico":
+                                semantico = True
+                                i += 1
+                            else:
+                                i += 1
+                    
+                        if semantico:
+                            if not arquivo:
+                                ui.console.print("[warning]--semantico requer --arquivo <path>.[/warning]")
+                                continue
+                            from mnemo.temporal.diff_service import diff_semantico_entre_refs
+                            try:
+                                resultado = diff_semantico_entre_refs(
+                                    git_store, ref1, ref2, arquivo
+                                )
+                            except ValueError as exc:
+                                ui.console.print(f"[error]{exc}[/error]")
+                                continue
+                            ui.console.print(f"[info]Diff semântico ({resultado['linguagem']}):[/info]")
+                            for m in resultado["mudancas"]:
+                                ui.console.print(
+                                    f"  {m['tipo'].value}: {m['nome']} "
+                                    f"({m['arquivo']}:{m['linha_inicio']}-{m['linha_fim']})"
+                                )
+                                if m.get("codigo_antigo"):
+                                    ui.console.print(f"    - {m['codigo_antigo'][:80]}")
+                                if m.get("codigo_novo"):
+                                    ui.console.print(f"    + {m['codigo_novo'][:80]}")
+                        else:
+                            alteracoes = git_store.diff(ref1, ref2)
+                            ui.console.print(f"[info]Diff {ref1}..{ref2}:[/info]")
+                            for alt in alteracoes:
+                                ui.console.print(f"  {alt['status']}: {alt['path']}")
+                                if alt.get("patch"):
+                                    ui.console.print(alt["patch"])
+                        continue
+                
+                    elif sub == "branch":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git branch <nome> [--base <ref>]")
+                            continue
+                        nome = parts[2]
+                        base = None
+                        msg_parts = parts[3:]
+                        if "--base" in msg_parts:
+                            idx = msg_parts.index("--base")
+                            if idx + 1 < len(msg_parts):
+                                base = msg_parts[idx + 1]
+                        git_store.branch(nome, base)
+                        ui.console.print("[success]Branch criada[/success]")
+                        ui.console.print(f"  Nome: {nome}")
+                        if base:
+                            ui.console.print(f"  Base: {base}")
+                        continue
+                
+                    elif sub == "checkout":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git checkout <ref>")
+                            continue
+                        ref = parts[2]
+                        if not git_store.checkout(ref):
+                            ui.console.print(f"[error]Referência não encontrada: {escape(ref)}[/error]")
+                            continue
+                        ui.console.print("[success]Checkout realizado[/success]")
+                        ui.console.print(f"  Ref: {ref}")
+                        continue
+                
+                    elif sub == "merge":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]")
+                            continue
+                        branch = parts[2]
+                        strategy = "AUTO"
+                        msg_parts = parts[3:]
+                        if "--strategy" in msg_parts:
+                            idx = msg_parts.index("--strategy")
+                            if idx + 1 < len(msg_parts):
+                                strategy = msg_parts[idx + 1].upper()
+                        try:
+                            strategy_enum = MergeStrategy[strategy]
+                        except KeyError:
+                            ui.console.print(f"[error]Estratégia inválida: {strategy}[/error]")
+                            ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
+                            continue
+                        resultado_merge = BranchManager(git_store).merge(branch, git_store.active_branch() or "main", strategy_enum)
+                        if not resultado_merge.sucesso:
+                            ui.console.print(f"[error]Merge falhou: {resultado_merge.mensagem}[/error]")
+                            continue
+                        ui.console.print("[success]Merge realizado[/success]")
+                        ui.console.print(f"  Branch: {branch}")
+                        ui.console.print(f"  Estratégia: {strategy}")
+                        ui.console.print(f"  Resultado: {resultado_merge}")
+                        continue
+                
+                    elif sub == "rebase":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git rebase <onto>")
+                            continue
+                        onto = parts[2]
+                        branch_atual = git_store.active_branch()
+                        if not branch_atual or not BranchManager(git_store).rebase(branch_atual, onto):
+                            ui.console.print("[error]Rebase falhou (branch inválida ou conflitos)[/error]")
+                            continue
+                        ui.console.print("[success]Rebase realizado[/success]")
+                        ui.console.print(f"  Sobre: {onto}")
+                        ui.console.print(f"  Resultado: {resultado}")
+                        continue
+                
+                    elif sub == "travel":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git travel <ref> [--acao checkout|restore|show] [--arquivo <path>]")
+                            continue
+                        ref = parts[2]
+                        acao = "checkout"
+                        arquivo = None
+                    
+                        msg_parts = parts[3:]
+                        i = 0
+                        while i < len(msg_parts):
+                            if msg_parts[i] == "--acao" and i + 1 < len(msg_parts):
+                                acao = msg_parts[i + 1]
+                                i += 2
+                            elif msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
+                                arquivo = msg_parts[i + 1]
+                                i += 2
+                            else:
+                                i += 1
+                    
+                        if acao == "checkout":
+                            if not time_travel.checkout(ref):
+                                ui.console.print(f"[error]Referência não encontrada: {escape(ref)}[/error]")
+                                continue
+                            ui.console.print(f"[success]Time-travel para {ref}[/success]")
+                            ui.console.print(f"  Modo: {'detached' if len(ref) >= 7 else 'attached'}")
+                        elif acao == "restore":
+                            if not arquivo:
+                                ui.console.print("[error]--arquivo obrigatório para restore[/error]")
+                                continue
+                            if not time_travel.restore_file(arquivo, ref):
+                                ui.console.print("[error]Não foi possível restaurar: ficheiro ou referência inválidos[/error]")
+                                continue
+                            ui.console.print("[success]Arquivo restaurado[/success]")
+                            ui.console.print(f"  Arquivo: {arquivo}")
+                            ui.console.print(f"  De: {ref}")
+                        elif acao == "show":
+                            commit = time_travel._show_commit(ref)
+                            ui.console.print(f"[info]Commit {ref[:12]}:[/info]")
+                            ui.console.print(f"  Autor: {commit.get('autor', 'N/A')}")
+                            ui.console.print(f"  Data: {commit.get('timestamp', 'N/A')}")
+                            ui.console.print(f"  Mensagem: {commit.get('message', 'N/A')}")
+                        else:
+                            ui.console.print(f"[error]Ação desconhecida: {acao}[/error]")
+                        continue
+                
+                    elif sub == "blame":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git blame <arquivo> [--ref <ref>]")
+                            continue
+                        arquivo = parts[2]
+                        ref = None
+                        msg_parts = parts[3:]
+                        if "--ref" in msg_parts:
+                            idx = msg_parts.index("--ref")
+                            if idx + 1 < len(msg_parts):
+                                ref = msg_parts[idx + 1]
+                    
+                        blame = time_travel.blame(arquivo, ref)
+                        if blame:
+                            ui.console.print(f"[info]Blame para {arquivo}:[/info]")
+                            for linha in blame[:50]:  # Limita a 50 linhas
+                                ui.console.print(f"  {linha}")
+                            if len(blame) > 50:
+                                ui.console.print(f"  ... ({len(blame)} linhas total)")
+                        else:
+                            ui.console.print("[muted]Nenhum blame disponível.[/muted]")
+                        continue
+                
+                    elif sub == "bisect":
+                        if len(parts) < 5:
+                            ui.console.print("[warning]Uso:[/warning] /git bisect <inicio> <fim> <perfil_teste>")
+                            ui.console.print("[muted]Perfis: sempre_bom, sempre_mau[/muted]")
+                            continue
+                        inicio, fim, teste_id = parts[2], parts[3], parts[4]
+                        ui.console.print(f"[info]Iniciando bisect: {inicio}..{fim} (perfil: {teste_id})[/info]")
+                        try:
+                            commit = time_travel.bisect(inicio, fim, teste_id)
                         except ValueError as exc:
                             ui.console.print(f"[error]{exc}[/error]")
                             continue
-                        ui.console.print(f"[info]Diff semântico ({resultado['linguagem']}):[/info]")
-                        for m in resultado["mudancas"]:
-                            ui.console.print(
-                                f"  {m['tipo'].value}: {m['nome']} "
-                                f"({m['arquivo']}:{m['linha_inicio']}-{m['linha_fim']})"
-                            )
-                            if m.get("codigo_antigo"):
-                                ui.console.print(f"    - {m['codigo_antigo'][:80]}")
-                            if m.get("codigo_novo"):
-                                ui.console.print(f"    + {m['codigo_novo'][:80]}")
-                    else:
-                        alteracoes = git_store.diff(ref1, ref2)
-                        ui.console.print(f"[info]Diff {ref1}..{ref2}:[/info]")
-                        for alt in alteracoes:
-                            ui.console.print(f"  {alt['status']}: {alt['path']}")
-                            if alt.get("patch"):
-                                ui.console.print(alt["patch"])
-                    continue
-                
-                elif sub == "branch":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git branch <nome> [--base <ref>]")
-                        continue
-                    nome = parts[2]
-                    base = None
-                    msg_parts = parts[3:]
-                    if "--base" in msg_parts:
-                        idx = msg_parts.index("--base")
-                        if idx + 1 < len(msg_parts):
-                            base = msg_parts[idx + 1]
-                    git_store.branch(nome, base)
-                    ui.console.print("[success]Branch criada[/success]")
-                    ui.console.print(f"  Nome: {nome}")
-                    if base:
-                        ui.console.print(f"  Base: {base}")
-                    continue
-                
-                elif sub == "checkout":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git checkout <ref>")
-                        continue
-                    ref = parts[2]
-                    git_store.checkout(ref)
-                    ui.console.print("[success]Checkout realizado[/success]")
-                    ui.console.print(f"  Ref: {ref}")
-                    continue
-                
-                elif sub == "merge":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]")
-                        continue
-                    branch = parts[2]
-                    strategy = "AUTO"
-                    msg_parts = parts[3:]
-                    if "--strategy" in msg_parts:
-                        idx = msg_parts.index("--strategy")
-                        if idx + 1 < len(msg_parts):
-                            strategy = msg_parts[idx + 1].upper()
-                    try:
-                        strategy_enum = MergeStrategy[strategy]
-                    except KeyError:
-                        ui.console.print(f"[error]Estratégia inválida: {strategy}[/error]")
-                        ui.console.print(f"[muted]Opções: {', '.join([s.name for s in MergeStrategy])}[/muted]")
-                        continue
-                    resultado_merge = BranchManager(git_store).merge(branch, git_store.active_branch() or "main", strategy_enum)
-                    if not resultado_merge.sucesso:
-                        ui.console.print(f"[error]Merge falhou: {resultado_merge.mensagem}[/error]")
-                        continue
-                    ui.console.print("[success]Merge realizado[/success]")
-                    ui.console.print(f"  Branch: {branch}")
-                    ui.console.print(f"  Estratégia: {strategy}")
-                    ui.console.print(f"  Resultado: {resultado_merge}")
-                    continue
-                
-                elif sub == "rebase":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git rebase <onto>")
-                        continue
-                    onto = parts[2]
-                    branch_atual = git_store.active_branch()
-                    if not branch_atual or not BranchManager(git_store).rebase(branch_atual, onto):
-                        ui.console.print("[error]Rebase falhou (branch inválida ou conflitos)[/error]")
-                        continue
-                    ui.console.print("[success]Rebase realizado[/success]")
-                    ui.console.print(f"  Sobre: {onto}")
-                    ui.console.print(f"  Resultado: {resultado}")
-                    continue
-                
-                elif sub == "travel":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git travel <ref> [--acao checkout|restore|show] [--arquivo <path>]")
-                        continue
-                    ref = parts[2]
-                    acao = "checkout"
-                    arquivo = None
-                    
-                    msg_parts = parts[3:]
-                    i = 0
-                    while i < len(msg_parts):
-                        if msg_parts[i] == "--acao" and i + 1 < len(msg_parts):
-                            acao = msg_parts[i + 1]
-                            i += 2
-                        elif msg_parts[i] == "--arquivo" and i + 1 < len(msg_parts):
-                            arquivo = msg_parts[i + 1]
-                            i += 2
+                        if commit:
+                            ui.console.print(f"[success]Commit causador encontrado:[/success] {commit[:12]}")
                         else:
-                            i += 1
-                    
-                    if acao == "checkout":
-                        time_travel.checkout(ref)
-                        ui.console.print(f"[success]Time-travel para {ref}[/success]")
-                        ui.console.print(f"  Modo: {'detached' if len(ref) >= 7 else 'attached'}")
-                    elif acao == "restore":
-                        if not arquivo:
-                            ui.console.print("[error]--arquivo obrigatório para restore[/error]")
+                            ui.console.print("[muted]Não foi possível identificar o commit causador.[/muted]")
+                        continue
+                
+                    elif sub == "branches":
+                        branches = branch_manager.list_branches()
+                        if branches:
+                            ui.console.print(f"[info]Branches ({len(branches)}):[/info]")
+                            for b in branches:
+                                ui.console.print(f"  {b}")
+                        else:
+                            ui.console.print("[muted]Nenhuma branch encontrada.[/muted]")
+                        continue
+                
+                    elif sub == "delete-branch":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /git delete-branch <nome> [--force]")
                             continue
-                        time_travel.restore_file(arquivo, ref)
-                        ui.console.print("[success]Arquivo restaurado[/success]")
-                        ui.console.print(f"  Arquivo: {arquivo}")
-                        ui.console.print(f"  De: {ref}")
-                    elif acao == "show":
-                        commit = time_travel._show_commit(ref)
-                        ui.console.print(f"[info]Commit {ref[:12]}:[/info]")
-                        ui.console.print(f"  Autor: {commit.get('autor', 'N/A')}")
-                        ui.console.print(f"  Data: {commit.get('timestamp', 'N/A')}")
-                        ui.console.print(f"  Mensagem: {commit.get('message', 'N/A')}")
-                    else:
-                        ui.console.print(f"[error]Ação desconhecida: {acao}[/error]")
-                    continue
-                
-                elif sub == "blame":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git blame <arquivo> [--ref <ref>]")
+                        nome = parts[2]
+                        force = "--force" in parts
+                        branch_manager.delete_branch(nome, force)
+                        ui.console.print("[success]Branch deletada[/success]")
+                        ui.console.print(f"  Nome: {nome}")
                         continue
-                    arquivo = parts[2]
-                    ref = None
-                    msg_parts = parts[3:]
-                    if "--ref" in msg_parts:
-                        idx = msg_parts.index("--ref")
-                        if idx + 1 < len(msg_parts):
-                            ref = msg_parts[idx + 1]
-                    
-                    blame = time_travel.blame(arquivo, ref)
-                    if blame:
-                        ui.console.print(f"[info]Blame para {arquivo}:[/info]")
-                        for linha in blame[:50]:  # Limita a 50 linhas
-                            ui.console.print(f"  {linha}")
-                        if len(blame) > 50:
-                            ui.console.print(f"  ... ({len(blame)} linhas total)")
+                
                     else:
-                        ui.console.print("[muted]Nenhum blame disponível.[/muted]")
-                    continue
-                
-                elif sub == "bisect":
-                    if len(parts) < 5:
-                        ui.console.print("[warning]Uso:[/warning] /git bisect <inicio> <fim> <perfil_teste>")
-                        ui.console.print("[muted]Perfis: sempre_bom, sempre_mau[/muted]")
+                        ui.console.print(f"[error]Subcomando git desconhecido: {sub}[/error]")
+                        ui.console.print("[muted]Disponíveis: init, commit, log, diff, branch, checkout, merge, rebase, travel, blame, bisect, branches, delete-branch[/muted]")
                         continue
-                    inicio, fim, teste_id = parts[2], parts[3], parts[4]
-                    ui.console.print(f"[info]Iniciando bisect: {inicio}..{fim} (perfil: {teste_id})[/info]")
-                    try:
-                        commit = time_travel.bisect(inicio, fim, teste_id)
-                    except ValueError as exc:
-                        ui.console.print(f"[error]{exc}[/error]")
-                        continue
-                    if commit:
-                        ui.console.print(f"[success]Commit causador encontrado:[/success] {commit[:12]}")
-                    else:
-                        ui.console.print("[muted]Não foi possível identificar o commit causador.[/muted]")
-                    continue
-                
-                elif sub == "branches":
-                    branches = branch_manager.list_branches()
-                    if branches:
-                        ui.console.print(f"[info]Branches ({len(branches)}):[/info]")
-                        for b in branches:
-                            ui.console.print(f"  {b}")
-                    else:
-                        ui.console.print("[muted]Nenhuma branch encontrada.[/muted]")
-                    continue
-                
-                elif sub == "delete-branch":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /git delete-branch <nome> [--force]")
-                        continue
-                    nome = parts[2]
-                    force = "--force" in parts
-                    branch_manager.delete_branch(nome, force)
-                    ui.console.print("[success]Branch deletada[/success]")
-                    ui.console.print(f"  Nome: {nome}")
-                    continue
-                
-                else:
-                    ui.console.print(f"[error]Subcomando git desconhecido: {sub}[/error]")
-                    ui.console.print("[muted]Disponíveis: init, commit, log, diff, branch, checkout, merge, rebase, travel, blame, bisect, branches, delete-branch[/muted]")
-                    continue
 
-            # ==================== AGENTES ESPECIALIZADOS (F15) ====================
-            if texto.startswith("/agente "):
-                if offline_forcado:
-                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
-                    continue
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /agente listar|info|executar|historico")
-                    continue
-                
-                sub = parts[1]
-                
-                if sub == "listar":
-                    agentes = listar_agentes_especializados()
-                    ui.console.print(f"[info]Agentes Especializados Disponíveis ({len(agentes)}):[/info]")
-                    for a in agentes:
-                        ui.console.print(f"  [bold]{a['id']}[/bold]: {a['nome']}")
-                        ui.console.print(f"    {a['descricao']}")
-                        ui.console.print(f"    Capabilities: {', '.join(a['capabilities'])}")
-                    continue
-                
-                elif sub == "info":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /agente info <agent_id>")
+                # ==================== AGENTES ESPECIALIZADOS (F15) ====================
+                if texto.startswith("/agente "):
+                    if offline_forcado:
+                        ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
                         continue
-                    agent_id = parts[2]
-                    info = get_agente_info(agent_id)
-                    if info:
-                        ui.console.print(f"[info]Agente: {info['nome']} ({info['id']})[/info]")
-                        ui.console.print(f"  Descrição: {info['descricao']}")
-                        ui.console.print(f"  Capabilities: {', '.join(info['capabilities'])}")
-                    else:
-                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
-                    continue
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /agente listar|info|executar|historico")
+                        continue
                 
-                elif sub == "executar":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /agente executar <agent_id> --input '{\"key\": \"value\"}' [--dry-run] [--timeout N]")
+                    sub = parts[1]
+                
+                    if sub == "listar":
+                        agentes = listar_agentes_especializados()
+                        ui.console.print(f"[info]Agentes Especializados Disponíveis ({len(agentes)}):[/info]")
+                        for a in agentes:
+                            ui.console.print(f"  [bold]{a['id']}[/bold]: {a['nome']}")
+                            ui.console.print(f"    {a['descricao']}")
+                            ui.console.print(f"    Capabilities: {', '.join(a['capabilities'])}")
                         continue
-                    
-                    agent_id = parts[2]
-                    info = get_agente_info(agent_id)
-                    if not info:
-                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                
+                    elif sub == "info":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /agente info <agent_id>")
+                            continue
+                        agent_id = parts[2]
+                        info = get_agente_info(agent_id)
+                        if info:
+                            ui.console.print(f"[info]Agente: {info['nome']} ({info['id']})[/info]")
+                            ui.console.print(f"  Descrição: {info['descricao']}")
+                            ui.console.print(f"  Capabilities: {', '.join(info['capabilities'])}")
+                        else:
+                            ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
                         continue
-                    
-                    # Parse --input, --dry-run, --timeout
-                    input_data = {}
-                    dry_run = True
-                    timeout = 300
-                    
-                    # Join remaining parts and parse
-                    remaining = " ".join(parts[3:])
-                    
-                    # Simple JSON input parsing
-                    import re
-                    input_match = re.search(r'--input\s+(\{.*?\})', remaining)
-                    if input_match:
-                        try:
-                            input_data = json.loads(input_match.group(1))
-                        except json.JSONDecodeError:
-                            ui.console.print("[error]JSON inválido no --input[/error]")
+                
+                    elif sub == "executar":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /agente executar <agent_id> --input '{\"key\": \"value\"}' [--dry-run] [--timeout N]")
                             continue
                     
-                    if "--dry-run" in remaining:
+                        agent_id = parts[2]
+                        info = get_agente_info(agent_id)
+                        if not info:
+                            ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                            continue
+                    
+                        # Parse --input, --dry-run, --timeout
+                        input_data = {}
                         dry_run = True
-                    elif "--no-dry-run" in remaining:
-                        dry_run = False
+                        timeout = 300
                     
-                    timeout_match = re.search(r'--timeout\s+(\d+)', remaining)
-                    if timeout_match:
-                        timeout = int(timeout_match.group(1))
+                        # Join remaining parts and parse
+                        remaining = " ".join(parts[3:])
                     
-                    # Cria e executa agente
-                    ui.console.print(f"[info]Executando agente {agent_id}...[/info]")
-                    try:
-                        agent = create_specialized_agent(
-                            agent_id,
-                            None,  # memoria - not needed for most agents
-                            recall=recall,
-                            reflect=reflect,
-                            git_store=git_store,
-                            indexador=vault.indexador,
-                            cliente_llm=cliente,
-                        )
-                    except ValueError as e:
-                        ui.console.print(f"[error]{e}[/error]")
-                        continue
+                        # Simple JSON input parsing
+                        import re
+                        input_match = re.search(r'--input\s+(\{.*?\})', remaining)
+                        if input_match:
+                            try:
+                                input_data = json.loads(input_match.group(1))
+                            except json.JSONDecodeError:
+                                ui.console.print("[error]JSON inválido no --input[/error]")
+                                continue
                     
-                    task = AgentTask(
-                        id=f"cli-{int(time.time())}",
-                        agent_id=agent_id,
-                        input=input_data,
-                        dry_run=dry_run,
-                        timeout_seg=timeout,
-                    )
+                        if "--dry-run" in remaining:
+                            dry_run = True
+                        elif "--no-dry-run" in remaining:
+                            dry_run = False
                     
-                    try:
-                        import asyncio
-                        result = asyncio.run(asyncio.wait_for(
-                            agent.execute_specialized(task),
-                            timeout=timeout
-                        ))
-                    except asyncio.TimeoutError:
-                        ui.console.print(f"[error]Timeout após {timeout}s[/error]")
-                        continue
-                    except Exception as e:
-                        ui.console.print(f"[error]Erro ao executar agente: {e}[/error]")
-                        continue
+                        timeout_match = re.search(r'--timeout\s+(\d+)', remaining)
+                        if timeout_match:
+                            timeout = int(timeout_match.group(1))
                     
-                    # Exibe resultado
-                    if result.status == "completed":
-                        ui.console.print(f"[success]Agente {agent_id} executado com sucesso[/success]")
-                        ui.console.print(f"  Tempo: {result.tempo_ms}ms")
-                        
-                        # Exibe findings se houver
-                        if result.findings:
-                            ui.console.print(f"  Findings: {len(result.findings)}")
-                            for f in result.findings[:10]:
-                                sev = f.get('severidade', 'info')
-                                cat = f.get('categoria', '')
-                                msg = f.get('mensagem', f.get('claim', ''))[:100]
-                                ui.console.print(f"    [{sev}] {cat}: {msg}")
-                        
-                        # Exibe metricas
-                        if result.metricas:
-                            ui.console.print(f"  Métricas: {result.metricas}")
-                    else:
-                        ui.console.print(f"[error]Agente falhou: {result.erro}[/error]")
-                    
-                    continue
-                
-                elif sub == "historico":
-                    if len(parts) < 3:
-                        ui.console.print("[warning]Uso:[/warning] /agente historico <agent_id>")
-                        continue
-                    agent_id = parts[2]
-                    info = get_agente_info(agent_id)
-                    if not info:
-                        ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
-                        continue
-                    ui.console.print(f"[info]Histórico do agente {agent_id}[/info]")
-                    ui.console.print("[muted]O histórico persistido está disponível na API; a TUI ainda não o apresenta.[/muted]")
-                    continue
-                
-                else:
-                    ui.console.print(f"[error]Subcomando agente desconhecido: {sub}[/error]")
-                    ui.console.print("[muted]Disponíveis: listar, info, executar, historico[/muted]")
-                    continue
-
-            if texto == "/memorizar":
-                if offline_forcado or cliente is None:
-                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
-                    continue
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert retain is not None
-                ui.console.print("[info]A extrair memórias da conversa...[/info]")
-                propostas = retain.retain_conversa(mensagens, cliente)
-                if not propostas:
-                    ui.console.print("[muted]Nenhuma memória para extrair desta conversa.[/muted]")
-                    continue
-                ui.console.print(f"[info]Encontradas {len(propostas)} memórias candidatas:[/info]")
-                caminhos_criados = []
-                rascunhos_por_indice.clear()
-                for i, p in enumerate(propostas, 1):
-                    status = f" (duplicado, score={p.score_duplicado:.2f})" if p.nota_existente_id else ""
-                    ui.console.print(f"  {i}. [{p.tipo}] {p.titulo}{status}")
-                    ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
-                    if p.caminho:
-                        caminhos_criados.append(p.caminho)
-                        rascunhos_por_indice[str(i)] = p.caminho
-                        ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
-                if ui.confirm("\nGravar estas memórias como rascunhos?"):
-                    ui.console.print("[success]Memórias guardadas como rascunhos em notas/memoria/.[/success]")
-                    if caminhos_criados:
-                        ui.console.print("[info]Rascunhos criados:[/info]")
-                        for n, caminho in enumerate(caminhos_criados, 1):
-                            ui.console.print(f"  {n}. [path]{caminho}[/path]")
-                    ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
-                    ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
-                else:
-                    # Apaga os rascunhos criados se o utilizador cancelar
-                    for caminho in caminhos_criados:
-                        retain.apagar_rascunho(caminho)
-                    rascunhos_por_indice.clear()
-                    ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
-                continue
-
-            if texto.startswith("/refletir"):
-                if offline_forcado or cliente is None:
-                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
-                    continue
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert retain is not None
-                parts = shlex.split(texto)
-                consolidar = "--bruto" not in parts
-                modo = "bruto (sem consolidação)" if not consolidar else "consolidado por entidade"
-                ui.console.print(f"[info]A refletir sobre a conversa ({modo})...[/info]")
-                propostas = retain.refletir_conversa(mensagens, cliente, consolidar=consolidar)
-                if not propostas:
-                    ui.console.print("[muted]Nenhuma observação ou opinião para consolidar.[/muted]")
-                    continue
-                ui.console.print(f"[info]Encontradas {len(propostas)} reflexões candidatas:[/info]")
-                rascunhos_por_indice.clear()
-                for i, p in enumerate(propostas, 1):
-                    entidade_info = f" | entidade: {p.entidade}" if getattr(p, 'entidade', None) else ""
-                    confianca_info = f" | confiança: {p.confianca:.2f}" if getattr(p, 'confianca', 0) > 0 else f" | confiança={p.score_duplicado:.2f}"
-                    ui.console.print(f"  {i}. [observacao] {p.titulo}{entidade_info}{confianca_info}")
-                    ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
-                    if p.caminho:
-                        rascunhos_por_indice[str(i)] = p.caminho
-                        ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
-                if ui.confirm("\nGravar estas reflexões como rascunhos?"):
-                    ui.console.print("[success]Reflexões guardadas como rascunhos em notas/memoria/reflexao-*.md.[/success]")
-                    if rascunhos_por_indice:
-                        ui.console.print("[info]Rascunhos criados:[/info]")
-                        for n, caminho in rascunhos_por_indice.items():
-                            ui.console.print(f"  {n}. [path]{caminho}[/path]")
-                    ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
-                    ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
-                else:
-                    # Apaga os rascunhos criados se o utilizador cancelar
-                    for p in propostas:
-                        if p.caminho:
-                            retain.apagar_rascunho(p.caminho)
-                    rascunhos_por_indice.clear()
-                    ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
-                continue
-
-            if texto.startswith("/confirmar"):
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert retain is not None
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /confirmar <n> | /confirmar todos | /confirmar <caminho>")
-                    continue
-                selecao = parts[1:]
-                if selecao == ["todos"]:
-                    caminhos = list(rascunhos_por_indice.values())
-                else:
-                    caminhos = [
-                        rascunhos_por_indice.get(item, item) for item in selecao
-                    ]
-                if not caminhos:
-                    ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
-                    continue
-                try:
-                    resultado = retain.confirmar_rascunhos(caminhos)
-                    ui.console.print(f"[success]{resultado['confirmados']} rascunhos confirmados.[/success]")
-                    if resultado['erros']:
-                        for erro in resultado['erros']:
-                            ui.console.print(f"[error]{erro}[/error]")
-                    # Limpa apenas os confirmados com sucesso; mantém os que falharam.
-                    for caminho in caminhos:
-                        if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
-                            para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
-                            for n in para_remover:
-                                del rascunhos_por_indice[n]
-                except Exception as e:
-                    ui.console.print(f"[error]Erro ao confirmar: {e}[/error]")
-                continue
-
-            if texto.startswith("/rejeitar"):
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert retain is not None
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>")
-                    continue
-                selecao = parts[1:]
-                if selecao == ["todos"]:
-                    caminhos = list(rascunhos_por_indice.values())
-                else:
-                    caminhos = [
-                        rascunhos_por_indice.get(item, item) for item in selecao
-                    ]
-                if not caminhos:
-                    ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
-                    continue
-                try:
-                    resultado = retain.rejeitar_rascunhos(caminhos)
-                    ui.console.print(f"[success]{resultado['rejeitados']} rascunhos rejeitados.[/success]")
-                    if resultado['erros']:
-                        for erro in resultado['erros']:
-                            ui.console.print(f"[error]{erro}[/error]")
-                    # Limpa os rejeitados com sucesso; os que falharam mantêm-se.
-                    for caminho in caminhos:
-                        if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
-                            para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
-                            for n in para_remover:
-                                del rascunhos_por_indice[n]
-                except Exception as e:
-                    ui.console.print(f"[error]Erro ao rejeitar: {e}[/error]")
-                continue
-
-            if texto.startswith("/timeline"):
-                if not memoria_auto:
-                    ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
-                    continue
-                assert recall is not None
-                parts = shlex.split(texto)
-                if len(parts) < 2:
-                    ui.console.print("[warning]Uso:[/warning] /timeline [--day|--week|--month] [--desde YYYY-MM-DD] [--ate YYYY-MM-DD] [--entidade \"João\"] [--tipo facto] [--top 5]")
-                    continue
-                
-                granularidade = "day"
-                desde = None
-                ate = None
-                entidade = None
-                tipo = None
-                top_k = 5
-                
-                i = 1
-                while i < len(parts):
-                    arg = parts[i]
-                    if arg == "--day":
-                        granularidade = "day"
-                    elif arg == "--week":
-                        granularidade = "week"
-                    elif arg == "--month":
-                        granularidade = "month"
-                    elif arg == "--desde" and i + 1 < len(parts):
-                        desde = parts[i + 1]
-                        i += 1
-                    elif arg == "--ate" and i + 1 < len(parts):
-                        ate = parts[i + 1]
-                        i += 1
-                    elif arg == "--entidade" and i + 1 < len(parts):
-                        entidade = parts[i + 1]
-                        i += 1
-                    elif arg == "--tipo" and i + 1 < len(parts):
-                        tipo = parts[i + 1]
-                        i += 1
-                    elif arg == "--top" and i + 1 < len(parts):
+                        # Cria e executa agente
+                        ui.console.print(f"[info]Executando agente {agent_id}...[/info]")
                         try:
-                            top_k = int(parts[i + 1])
-                        except ValueError:
-                            pass
+                            agent = create_specialized_agent(
+                                agent_id,
+                                None,  # memoria - not needed for most agents
+                                recall=recall,
+                                reflect=reflect,
+                                git_store=git_store,
+                                indexador=vault.indexador,
+                                cliente_llm=cliente,
+                            )
+                        except ValueError as e:
+                            ui.console.print(f"[error]{e}[/error]")
+                            continue
+                    
+                        task = AgentTask(
+                            id=f"cli-{int(time.time())}",
+                            agent_id=agent_id,
+                            input=input_data,
+                            dry_run=dry_run,
+                            timeout_seg=timeout,
+                        )
+                    
+                        try:
+                            import asyncio
+                            result = asyncio.run(asyncio.wait_for(
+                                agent.execute_specialized(task),
+                                timeout=timeout
+                            ))
+                        except asyncio.TimeoutError:
+                            ui.console.print(f"[error]Timeout após {timeout}s[/error]")
+                            continue
+                        except Exception as e:
+                            ui.console.print(f"[error]Erro ao executar agente: {e}[/error]")
+                            continue
+                    
+                        # Exibe resultado
+                        if result.status == "completed":
+                            ui.console.print(f"[success]Agente {agent_id} executado com sucesso[/success]")
+                            ui.console.print(f"  Tempo: {result.tempo_ms}ms")
+                        
+                            # Exibe findings se houver
+                            if result.findings:
+                                ui.console.print(f"  Findings: {len(result.findings)}")
+                                for f in result.findings[:10]:
+                                    sev = f.get('severidade', 'info')
+                                    cat = f.get('categoria', '')
+                                    msg = f.get('mensagem', f.get('claim', ''))[:100]
+                                    ui.console.print(f"    [{sev}] {cat}: {msg}")
+                        
+                            # Exibe metricas
+                            if result.metricas:
+                                ui.console.print(f"  Métricas: {result.metricas}")
+                        else:
+                            ui.console.print(f"[error]Agente falhou: {result.erro}[/error]")
+                    
+                        continue
+                
+                    elif sub == "historico":
+                        if len(parts) < 3:
+                            ui.console.print("[warning]Uso:[/warning] /agente historico <agent_id>")
+                            continue
+                        agent_id = parts[2]
+                        info = get_agente_info(agent_id)
+                        if not info:
+                            ui.console.print(f"[error]Agente não encontrado: {agent_id}[/error]")
+                            continue
+                        ui.console.print(f"[info]Histórico do agente {agent_id}[/info]")
+                        ui.console.print("[muted]O histórico persistido está disponível na API; a TUI ainda não o apresenta.[/muted]")
+                        continue
+                
+                    else:
+                        ui.console.print(f"[error]Subcomando agente desconhecido: {sub}[/error]")
+                        ui.console.print("[muted]Disponíveis: listar, info, executar, historico[/muted]")
+                        continue
+
+                if texto == "/memorizar":
+                    if offline_forcado or cliente is None:
+                        ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                        continue
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert retain is not None
+                    ui.console.print("[info]A extrair memórias da conversa...[/info]")
+                    propostas = retain.retain_conversa(mensagens, cliente)
+                    if not propostas:
+                        ui.console.print("[muted]Nenhuma memória para extrair desta conversa.[/muted]")
+                        continue
+                    ui.console.print(f"[info]Encontradas {len(propostas)} memórias candidatas:[/info]")
+                    caminhos_criados = []
+                    rascunhos_por_indice.clear()
+                    for i, p in enumerate(propostas, 1):
+                        status = f" (duplicado, score={p.score_duplicado:.2f})" if p.nota_existente_id else ""
+                        ui.console.print(f"  {i}. [{p.tipo}] {p.titulo}{status}")
+                        ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
+                        if p.caminho:
+                            caminhos_criados.append(p.caminho)
+                            rascunhos_por_indice[str(i)] = p.caminho
+                            ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
+                    if ui.confirm("\nGravar estas memórias como rascunhos?"):
+                        ui.console.print("[success]Memórias guardadas como rascunhos em notas/memoria/.[/success]")
+                        if caminhos_criados:
+                            ui.console.print("[info]Rascunhos criados:[/info]")
+                            for n, caminho in enumerate(caminhos_criados, 1):
+                                ui.console.print(f"  {n}. [path]{caminho}[/path]")
+                        ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
+                        ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
+                    else:
+                        # Apaga os rascunhos criados se o utilizador cancelar
+                        for caminho in caminhos_criados:
+                            retain.apagar_rascunho(caminho)
+                        rascunhos_por_indice.clear()
+                        ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
+                    continue
+
+                if texto.startswith("/refletir"):
+                    if offline_forcado or cliente is None:
+                        ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                        continue
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert retain is not None
+                    parts = shlex.split(texto)
+                    consolidar = "--bruto" not in parts
+                    modo = "bruto (sem consolidação)" if not consolidar else "consolidado por entidade"
+                    ui.console.print(f"[info]A refletir sobre a conversa ({modo})...[/info]")
+                    propostas = retain.refletir_conversa(mensagens, cliente, consolidar=consolidar)
+                    if not propostas:
+                        ui.console.print("[muted]Nenhuma observação ou opinião para consolidar.[/muted]")
+                        continue
+                    ui.console.print(f"[info]Encontradas {len(propostas)} reflexões candidatas:[/info]")
+                    rascunhos_por_indice.clear()
+                    for i, p in enumerate(propostas, 1):
+                        entidade_info = f" | entidade: {p.entidade}" if getattr(p, 'entidade', None) else ""
+                        confianca_info = f" | confiança: {p.confianca:.2f}" if getattr(p, 'confianca', 0) > 0 else f" | confiança={p.score_duplicado:.2f}"
+                        ui.console.print(f"  {i}. [observacao] {p.titulo}{entidade_info}{confianca_info}")
+                        ui.console.print(f"     Tags: {', '.join(p.tags) if p.tags else '(sem tags)'}")
+                        if p.caminho:
+                            rascunhos_por_indice[str(i)] = p.caminho
+                            ui.console.print(f"     Caminho: [path]{p.caminho}[/path]")
+                    if ui.confirm("\nGravar estas reflexões como rascunhos?"):
+                        ui.console.print("[success]Reflexões guardadas como rascunhos em notas/memoria/reflexao-*.md.[/success]")
+                        if rascunhos_por_indice:
+                            ui.console.print("[info]Rascunhos criados:[/info]")
+                            for n, caminho in rascunhos_por_indice.items():
+                                ui.console.print(f"  {n}. [path]{caminho}[/path]")
+                        ui.console.print("[info]Confirmar: /confirmar <n> | /confirmar todos | /confirmar <caminho>[/info]")
+                        ui.console.print("[info]Rejeitar:  /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>[/info]")
+                    else:
+                        # Apaga os rascunhos criados se o utilizador cancelar
+                        for p in propostas:
+                            if p.caminho:
+                                retain.apagar_rascunho(p.caminho)
+                        rascunhos_por_indice.clear()
+                        ui.console.print("[muted]Operação cancelada. Rascunhos apagados.[/muted]")
+                    continue
+
+                if texto.startswith("/confirmar"):
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert retain is not None
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /confirmar <n> | /confirmar todos | /confirmar <caminho>")
+                        continue
+                    selecao = parts[1:]
+                    if selecao == ["todos"]:
+                        caminhos = list(rascunhos_por_indice.values())
+                    else:
+                        caminhos = [
+                            rascunhos_por_indice.get(item, item) for item in selecao
+                        ]
+                    if not caminhos:
+                        ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
+                        continue
+                    try:
+                        resultado = retain.confirmar_rascunhos(caminhos)
+                        ui.console.print(f"[success]{resultado['confirmados']} rascunhos confirmados.[/success]")
+                        if resultado['erros']:
+                            for erro in resultado['erros']:
+                                ui.console.print(f"[error]{erro}[/error]")
+                        # Limpa apenas os confirmados com sucesso; mantém os que falharam.
+                        for caminho in caminhos:
+                            if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
+                                para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
+                                for n in para_remover:
+                                    del rascunhos_por_indice[n]
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao confirmar: {e}[/error]")
+                    continue
+
+                if texto.startswith("/rejeitar"):
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert retain is not None
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /rejeitar <n> | /rejeitar todos | /rejeitar <caminho>")
+                        continue
+                    selecao = parts[1:]
+                    if selecao == ["todos"]:
+                        caminhos = list(rascunhos_por_indice.values())
+                    else:
+                        caminhos = [
+                            rascunhos_por_indice.get(item, item) for item in selecao
+                        ]
+                    if not caminhos:
+                        ui.console.print("[warning]Sem rascunhos selecionados.[/warning]")
+                        continue
+                    try:
+                        resultado = retain.rejeitar_rascunhos(caminhos)
+                        ui.console.print(f"[success]{resultado['rejeitados']} rascunhos rejeitados.[/success]")
+                        if resultado['erros']:
+                            for erro in resultado['erros']:
+                                ui.console.print(f"[error]{erro}[/error]")
+                        # Limpa os rejeitados com sucesso; os que falharam mantêm-se.
+                        for caminho in caminhos:
+                            if not any(erro.startswith(f"{caminho}: ") for erro in resultado.get('erros', [])):
+                                para_remover = [n for n, c in rascunhos_por_indice.items() if c == caminho]
+                                for n in para_remover:
+                                    del rascunhos_por_indice[n]
+                    except Exception as e:
+                        ui.console.print(f"[error]Erro ao rejeitar: {e}[/error]")
+                    continue
+
+                if texto.startswith("/timeline"):
+                    if not memoria_auto:
+                        ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
+                        continue
+                    assert recall is not None
+                    parts = shlex.split(texto)
+                    if len(parts) < 2:
+                        ui.console.print("[warning]Uso:[/warning] /timeline [--day|--week|--month] [--desde YYYY-MM-DD] [--ate YYYY-MM-DD] [--entidade \"João\"] [--tipo facto] [--top 5]")
+                        continue
+                
+                    granularidade = "day"
+                    desde = None
+                    ate = None
+                    entidade = None
+                    tipo = None
+                    top_k = 5
+                
+                    i = 1
+                    while i < len(parts):
+                        arg = parts[i]
+                        if arg == "--day":
+                            granularidade = "day"
+                        elif arg == "--week":
+                            granularidade = "week"
+                        elif arg == "--month":
+                            granularidade = "month"
+                        elif arg == "--desde" and i + 1 < len(parts):
+                            desde = parts[i + 1]
+                            i += 1
+                        elif arg == "--ate" and i + 1 < len(parts):
+                            ate = parts[i + 1]
+                            i += 1
+                        elif arg == "--entidade" and i + 1 < len(parts):
+                            entidade = parts[i + 1]
+                            i += 1
+                        elif arg == "--tipo" and i + 1 < len(parts):
+                            tipo = parts[i + 1]
+                            i += 1
+                        elif arg == "--top" and i + 1 < len(parts):
+                            try:
+                                top_k = int(parts[i + 1])
+                            except ValueError:
+                                pass
+                            i += 1
                         i += 1
-                    i += 1
                 
-                ui.console.print(f"[info]Gerando timeline ({granularidade})...[/info]")
-                resultado = recall.timeline(
-                    granularidade=granularidade,
-                    since=desde,
-                    until=ate,
-                    entidade=entidade,
-                    tipo=tipo,
-                    top_k_topicos=top_k,
-                )
+                    ui.console.print(f"[info]Gerando timeline ({granularidade})...[/info]")
+                    resultado = recall.timeline(
+                        granularidade=granularidade,
+                        since=desde,
+                        until=ate,
+                        entidade=entidade,
+                        tipo=tipo,
+                        top_k_topicos=top_k,
+                    )
                 
-                if not resultado["buckets"]:
-                    ui.console.print("[muted]Nenhuma memória no período.[/muted]")
-                else:
-                    ui.console.print(f"[info]Timeline ({resultado['granularidade']}) — {resultado['periodo']['desde']} a {resultado['periodo']['ate']}[/info]")
-                    for bucket in resultado["buckets"]:
-                        ui.console.print(f"\n  [bold]{bucket['periodo']}[/bold] ({bucket['inicio']} a {bucket['fim']}) — {bucket['total_notas']} notas")
-                        if bucket["tipos"]:
-                            ui.console.print(f"    Tipos: {', '.join(f'{k}:{v}' for k,v in bucket['tipos'].items())}")
-                        if bucket["entidades_principais"]:
-                            ui.console.print(f"    Entidades: {', '.join(bucket['entidades_principais'][:5])}")
-                        if bucket["topicos"]:
-                            ui.console.print("    Tópicos: " + ", ".join(f'{t["termo"]}({t["freq"]})' for t in bucket["topicos"]))
-                continue
+                    if not resultado["buckets"]:
+                        ui.console.print("[muted]Nenhuma memória no período.[/muted]")
+                    else:
+                        ui.console.print(f"[info]Timeline ({resultado['granularidade']}) — {resultado['periodo']['desde']} a {resultado['periodo']['ate']}[/info]")
+                        for bucket in resultado["buckets"]:
+                            ui.console.print(f"\n  [bold]{bucket['periodo']}[/bold] ({bucket['inicio']} a {bucket['fim']}) — {bucket['total_notas']} notas")
+                            if bucket["tipos"]:
+                                ui.console.print(f"    Tipos: {', '.join(f'{k}:{v}' for k,v in bucket['tipos'].items())}")
+                            if bucket["entidades_principais"]:
+                                ui.console.print(f"    Entidades: {', '.join(bucket['entidades_principais'][:5])}")
+                            if bucket["topicos"]:
+                                ui.console.print("    Tópicos: " + ", ".join(f'{t["termo"]}({t["freq"]})' for t in bucket["topicos"]))
+                    continue
 
-            if texto.lower() in {"/ajuda", "/help"}:
-                ui.console.print(Panel(
-                    "NAVEGAÇÃO & HISTÓRICO\n"
-                    "  /historico                    # TUI interativa (↑↓, Enter=carregar, q=sair)\n"
-                    "  /historico --since 2026-01-01 # TUI filtrada por data\n"
-                    "  /historico --model nemotron   # TUI filtrada por modelo\n"
-                    "  /historico search python      # Busca textual com preview\n"
-                    "  /historico load 2026-09-27    # Carrega sessão e continua conversa\n"
-                    "  /historico export backup.json # Exporta tudo para JSON\n"
-                    "  /historico export b.json --since 2026-01-01  # Exporta filtrado\n"
-                    "  /historico import backup.json # Importa (pula duplicados)\n\n"
-                    "VAULT & CONFIG\n"
-                    "  /vault                        # Mostra vault atual\n"
-                    "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
-                    "  /status                       # Estado completo do sistema\n"
-                    "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
-                    "  /config                       # Mostra config\n"
-                    "  /config theme dark            # Tema escuro\n"
-                    "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
-                    "  /config vault ~/meu-vault     # Vault padrão\n"
-                    "  /config timeout 60            # Timeout 60s\n"
-                    "  /config fallback m1,m2        # Modelos fallback\n\n"
-                    "TAGS\n"
-                    "  /tag <caminho> add <tag1> [tag2]  # Adiciona tag(s)\n"
-                    "  /tag <caminho> remove <tag>       # Remove tag\n"
-                    "  /tag <caminho> set <tag1> [tag2]  # Substitui todas\n"
-                    "  /tags                           # Lista todas as tags\n"
-                    "  /tags --pasta projetos           # Filtra por pasta\n"
-                    "  /tags --prefixo trab             # Autocomplete por prefixo\n\n"
-                    "MODELO\n"
-                    "  /modelo nvidia/nemotron-3-ultra  # Troca modelo (sessão)\n\n"
-                    "NOTAS (usam autocomplete Tab)\n"
-                    "  create_note projetos/plano.md     # Cria nota\n"
-                    "  read_note projetos/plano.md       # Lê nota\n"
-                    "  append_to_note projetos/plano.md  # Anexa conteúdo\n"
-                    "  search python                     # Busca semântica\n"
-                    "  list_files projetos/              # Lista pasta\n\n"
-                    "CONVERSA\n"
-                    "  /new                  # Nova conversa (limpa histórico atual)\n"
-                    "  /delete <id>          # Elimina sessão do histórico\n"
-                    "  /historico limpar     # Apaga TODO o histórico (confirmação)\n\n"
-                    "MEMÓRIA (Retain/Recall/Reflect)\n"
-                    "  /memorizar       Extrai memórias da conversa (rascunhos)\n"
-                    "  /confirmar <id>          # Confirma rascunho(s) pendente(s)\n"
-                    "  /rejeitar <id>          # Elimina rascunho(s) pendente(s)\n"
-                    "  /refletir        Consolida observações/opiniões por entidade (rascunhos)\n"
-                    "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n"
-                    "  /timeline        Timeline: --day|--week|--month --desde YYYY-MM-DD --ate YYYY-MM-DD --entidade \"João\" --tipo facto --top 5\n\n"
-                    "GIT TEMPORAL (Versionamento, Branching, Time-Travel)\n"
-                    "  /git init                    # Inicializa repositório\n"
-                    "  /git commit \"msg\" [--autor x]  # Cria commit\n"
-                    "  /git log [--autor x] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limite N]\n"
-                    "  /git diff <ref1> <ref2> [--arquivo path] [--semantico]\n"
-                    "  /git branch <nome> [--base ref]  # Cria branch\n"
-                    "  /git checkout <ref>           # Troca branch/commit\n"
-                    "  /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]\n"
-                    "  /git rebase <onto>            # Reaplica commits sobre a branch indicada\n"
-                    "  /git travel <ref> [--acao checkout|restore|show] [--arquivo path]\n"
-                    "  /git blame <arquivo> [--ref ref]  # Anotação por linha\n"
-                    "  /git bisect <inicio> <fim> <cmd>  # Busca regressão\n"
-                    "  /git branches                 # Lista branches\n"
-                    "  /git delete-branch <nome> [--force]  # Deleta branch\n\n"
-                    "OUTROS\n"
-                    "  /salvar         Grava checkpoint da conversa em historico/\n"
-                    "  /limpar         Limpa ecrã\n"
-                    "  sair / exit / quit   Sai (auto-save)\n"
-                    "  Ctrl+C               Pergunta confirmação (2x = força saída)",
-                    title="Ajuda", border_style="info"))
-                continue
+                if texto.lower() in {"/ajuda", "/help"}:
+                    ui.console.print(Panel(
+                        "NAVEGAÇÃO & HISTÓRICO\n"
+                        "  /historico                    # TUI interativa (↑↓, Enter=carregar, q=sair)\n"
+                        "  /historico --since 2026-01-01 # TUI filtrada por data\n"
+                        "  /historico --model nemotron   # TUI filtrada por modelo\n"
+                        "  /historico search python      # Busca textual com preview\n"
+                        "  /historico load 2026-09-27    # Carrega sessão e continua conversa\n"
+                        "  /historico export backup.json # Exporta tudo para JSON\n"
+                        "  /historico export b.json --since 2026-01-01  # Exporta filtrado\n"
+                        "  /historico import backup.json # Importa (pula duplicados)\n\n"
+                        "VAULT & CONFIG\n"
+                        "  /vault                        # Mostra vault atual\n"
+                        "  /vault ~/meu-vault            # Troca vault (reiniciar)\n"
+                        "  /status                       # Estado completo do sistema\n"
+                        "  /online | /offline            # Ligar / desligar modo NVIDIA\n"
+                        "  /config                       # Mostra config\n"
+                        "  /config theme dark            # Tema escuro\n"
+                        "  /config model nvidia/nemotron-3-ultra  # Modelo padrão\n"
+                        "  /config vault ~/meu-vault     # Vault padrão\n"
+                        "  /config timeout 60            # Timeout 60s\n"
+                        "  /config fallback m1,m2        # Modelos fallback\n\n"
+                        "TAGS\n"
+                        "  /tag <caminho> add <tag1> [tag2]  # Adiciona tag(s)\n"
+                        "  /tag <caminho> remove <tag>       # Remove tag\n"
+                        "  /tag <caminho> set <tag1> [tag2]  # Substitui todas\n"
+                        "  /tags                           # Lista todas as tags\n"
+                        "  /tags --pasta projetos           # Filtra por pasta\n"
+                        "  /tags --prefixo trab             # Autocomplete por prefixo\n\n"
+                        "MODELO\n"
+                        "  /modelo nvidia/nemotron-3-ultra  # Troca modelo (sessão)\n\n"
+                        "NOTAS (usam autocomplete Tab)\n"
+                        "  create_note projetos/plano.md     # Cria nota\n"
+                        "  read_note projetos/plano.md       # Lê nota\n"
+                        "  append_to_note projetos/plano.md  # Anexa conteúdo\n"
+                        "  search python                     # Busca semântica\n"
+                        "  list_files projetos/              # Lista pasta\n\n"
+                        "CONVERSA\n"
+                        "  /new                  # Nova conversa (limpa histórico atual)\n"
+                        "  /delete <id>          # Elimina sessão do histórico\n"
+                        "  /historico limpar     # Apaga TODO o histórico (confirmação)\n\n"
+                        "MEMÓRIA (Retain/Recall/Reflect)\n"
+                        "  /memorizar       Extrai memórias da conversa (rascunhos)\n"
+                        "  /confirmar <id>          # Confirma rascunho(s) pendente(s)\n"
+                        "  /rejeitar <id>          # Elimina rascunho(s) pendente(s)\n"
+                        "  /refletir        Consolida observações/opiniões por entidade (rascunhos)\n"
+                        "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n"
+                        "  /timeline        Timeline: --day|--week|--month --desde YYYY-MM-DD --ate YYYY-MM-DD --entidade \"João\" --tipo facto --top 5\n\n"
+                        "GIT TEMPORAL (Versionamento, Branching, Time-Travel)\n"
+                        "  /git init                    # Inicializa repositório\n"
+                        "  /git commit \"msg\" [--autor x]  # Cria commit\n"
+                        "  /git log [--autor x] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limite N]\n"
+                        "  /git diff <ref1> <ref2> [--arquivo path] [--semantico]\n"
+                        "  /git branch <nome> [--base ref]  # Cria branch\n"
+                        "  /git checkout <ref>           # Troca branch/commit\n"
+                        "  /git merge <branch> [--strategy AUTO|FAST_FORWARD|NO_FF]\n"
+                        "  /git rebase <onto>            # Reaplica commits sobre a branch indicada\n"
+                        "  /git travel <ref> [--acao checkout|restore|show] [--arquivo path]\n"
+                        "  /git blame <arquivo> [--ref ref]  # Anotação por linha\n"
+                        "  /git bisect <inicio> <fim> <cmd>  # Busca regressão\n"
+                        "  /git branches                 # Lista branches\n"
+                        "  /git delete-branch <nome> [--force]  # Deleta branch\n\n"
+                        "OUTROS\n"
+                        "  /salvar         Grava checkpoint da conversa em historico/\n"
+                        "  /limpar         Limpa ecrã\n"
+                        "  sair / exit / quit   Sai (auto-save)\n"
+                        "  Ctrl+C               Pergunta confirmação (2x = força saída)",
+                        title="Ajuda", border_style="info"))
+                    continue
 
-            # Mensagem normal do utilizador -> adiciona ao histórico e processa
-            mensagens.append({"role": "user", "content": texto})
+                # Mensagem normal do utilizador -> adiciona ao histórico e processa
+                if texto.startswith("/"):
+                    ui.console.print(
+                        f"[warning]Comando desconhecido ou incompleto:[/warning] {escape(texto.split()[0])} (vê /ajuda)"
+                    )
+                    continue
+
+                mensagens.append({"role": "user", "content": texto})
             
-            # Captura título da 1.ª mensagem
-            if primeira_msg:
-                conversa_titulo = generate_instant_title(texto)
-                primeira_msg = False
+                # Captura título da 1.ª mensagem
+                if primeira_msg:
+                    conversa_titulo = generate_instant_title(texto)
+                    primeira_msg = False
 
-            try:
-                if offline_forcado or cliente is None:
-                    ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                try:
+                    if offline_forcado or cliente is None:
+                        ui.console.print("[warning]Modo offline: este comando precisa do LLM. Usa /online.[/warning]")
+                        mensagens.pop()
+                        continue
+                    def _registar_tool(nome_tool: str) -> None:
+                        nonlocal metrica
+                        metrica = _replace(metrica, ferramentas=metrica.ferramentas + (nome_tool,))
+                        ui.atualizar_barra(formatar_barra_turno(metrica))
+
+                    with ui.thinking(
+                        detalhe=formatar_barra_turno(metrica),
+                        ao_repetir=lambda n, m, e: None,
+                    ) as cb_repetir:
+                        cliente.ao_repetir = cb_repetir
+                        if provider is not None and provider._nvidia is not None:
+                            provider._nvidia.ao_repetir = cb_repetir
+                        resposta_texto, usage = executar_ciclo_ferramentas(
+                            cliente, vault, mensagens,
+                            shutdown_check=lambda: shutdown_requested,
+                            token_counter=token_counter,
+                            ao_tool=_registar_tool,
+                        )
+                    if resposta_texto.startswith("(demasiados pedidos"):
+                        ui.print_error(resposta_texto)
+                        mensagens.pop()
+                        continue
+                    ui.print_response(resposta_texto)
+                    # O LLM respondeu -> estado central avalia LLM=True e reconecta embeddings
+                    definir_estado("resposta_ok")
+                    avaliar_estado(confirmar_llm=False)
+                    # Atualiza a barra inferior com os tokens reais do turno
+                    if config.get("show_tokens"):
+                        metrica = _replace(
+                            metrica,
+                            estado=estado,
+                            tokens_turno=token_counter.turn_total,
+                            tokens_sessao=token_counter.session_total,
+                            segundos=time.monotonic() - t0,
+                            em_curso=False,
+                        )
+                        ui.atualizar_barra(formatar_barra_turno(metrica))
+                        token_counter.reset_turn()
+                
+                    # Verifica citações na resposta (Reflect)
+                    if memoria_auto and reflect and contexto_memoria:
+                        invalidas = reflect.verificar(resposta_texto, contexto_memoria)
+                        if invalidas:
+                            ui.console.print(f"[warning]Citações não encontradas no contexto: {', '.join(invalidas)}[/warning]")
+                            ui.console.print("[dim]O modelo pode ter inventado estas referências.[/dim]")
+                
+                    mensagens.append({"role": "assistant", "content": resposta_texto})
+
+
+                except KeyboardInterrupt:
+                    # Ctrl+C durante backoff ou tool calling: cancela o turno
+                    if mensagens and mensagens[-1].get("role") == "user":
+                        mensagens.pop()
+                    if shutdown_requested:
+                        ui.console.print("\n[error]Saída forçada — histórico NÃO gravado[/error]")
+                        sys.exit(1)
+                    shutdown_requested = True
+                    # Aviso imediato: 1º Ctrl+C
+                    ui.console.print("\n[warning]Pressione Ctrl+C novamente para sair SEM gravar histórico.[/warning]")
+                    # O loop principal vai tratar na próxima iteração
+                    continue
+                except ErroModeloNVIDIA as e:
+                    definir_estado("erro_llm", str(e))
                     mensagens.pop()
                     continue
-                def _registar_tool(nome_tool: str) -> None:
-                    nonlocal metrica
-                    metrica = _replace(metrica, ferramentas=metrica.ferramentas + (nome_tool,))
-                    ui.atualizar_barra(formatar_barra_turno(metrica))
 
-                with ui.thinking(
-                    detalhe=formatar_barra_turno(metrica),
-                    ao_repetir=lambda n, m, e: None,
-                ) as cb_repetir:
-                    cliente.ao_repetir = cb_repetir
-                    if provider is not None and provider._nvidia is not None:
-                        provider._nvidia.ao_repetir = cb_repetir
-                    resposta_texto, usage = executar_ciclo_ferramentas(
-                        cliente, vault, mensagens,
-                        shutdown_check=lambda: shutdown_requested,
-                        token_counter=token_counter,
-                        ao_tool=_registar_tool,
-                    )
-                if resposta_texto.startswith("(demasiados pedidos"):
-                    ui.print_error(resposta_texto)
-                    mensagens.pop()
-                    continue
-                ui.print_response(resposta_texto)
-                # O LLM respondeu -> estado central avalia LLM=True e reconecta embeddings
-                definir_estado("resposta_ok")
-                avaliar_estado(confirmar_llm=False)
-                # Atualiza a barra inferior com os tokens reais do turno
-                if config.get("show_tokens"):
-                    metrica = _replace(
-                        metrica,
-                        estado=estado,
-                        tokens_turno=token_counter.turn_total,
-                        tokens_sessao=token_counter.session_total,
-                        segundos=time.monotonic() - t0,
-                        em_curso=False,
-                    )
-                    ui.atualizar_barra(formatar_barra_turno(metrica))
-                    token_counter.reset_turn()
-                
-                # Verifica citações na resposta (Reflect)
-                if memoria_auto and reflect and contexto_memoria:
-                    invalidas = reflect.verificar(resposta_texto, contexto_memoria)
-                    if invalidas:
-                        ui.console.print(f"[warning]Citações não encontradas no contexto: {', '.join(invalidas)}[/warning]")
-                        ui.console.print("[dim]O modelo pode ter inventado estas referências.[/dim]")
-                
-                mensagens.append({"role": "assistant", "content": resposta_texto})
-
-
-            except KeyboardInterrupt:
-                # Ctrl+C durante backoff ou tool calling: cancela o turno
-                if mensagens and mensagens[-1].get("role") == "user":
-                    mensagens.pop()
-                if shutdown_requested:
-                    ui.console.print("\n[error]Saída forçada — histórico NÃO gravado[/error]")
-                    sys.exit(1)
-                shutdown_requested = True
-                # Aviso imediato: 1º Ctrl+C
-                ui.console.print("\n[warning]Pressione Ctrl+C novamente para sair SEM gravar histórico.[/warning]")
-                # O loop principal vai tratar na próxima iteração
-                continue
-            except ErroModeloNVIDIA as e:
-                definir_estado("erro_llm", str(e))
-                mensagens.pop()
-                continue
-
-            finally:
-                # Restaura o system message original após cada tentativa.
-                if memoria_auto and contexto_memoria:
-                    mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA}
-                    contexto_memoria = None
+                finally:
+                    # Restaura o system message original após cada tentativa.
+                    if memoria_auto and contexto_memoria:
+                        mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA}
+                        contexto_memoria = None
+            except Exception as e:
+                # Um comando com erro não pode fechar o programa nem perder a conversa.
+                logging.debug("Erro no turno", exc_info=True)
+                del mensagens[inicio_turno:]
+                mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA}
+                ui.console.print(f"[error]Erro: {escape(str(e))}[/error]")
 
 
 if __name__ == "__main__":

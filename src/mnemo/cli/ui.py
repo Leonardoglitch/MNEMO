@@ -1080,6 +1080,9 @@ class ChatUI:
             filename = session.get("filename", "")
             if not filename:
                 continue
+            if not isinstance(filename, str) or Path(filename).name != filename or not filename.endswith(".md"):
+                self.print_error(f"Nome de ficheiro inválido, ignorado: {filename!r}")
+                continue
 
             # Verifica se já existe
             target = hist_dir / filename
