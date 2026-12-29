@@ -107,3 +107,26 @@ def test_barra_turno_concluida():
     assert "turn: 1.4k tok" in barra
     assert "▓" not in barra and "░" not in barra
     assert "/ commands" in barra
+
+
+def test_clear_repete_ultimo_welcome():
+    from io import StringIO
+    from rich.console import Console
+    from mnemo.cli.ui import ChatUI
+    from mnemo.config import Config
+
+    cfg = Config()
+    cfg.data["show_mascote"] = False
+    ui = ChatUI(cfg)
+    buf = StringIO()
+    ui.console = Console(file=buf, width=80, force_terminal=False, no_color=True)
+
+    ui.welcome("vault-teste", MODELO, estado=OFFLINE, resumo=RESUMO)
+    buf.truncate(0)
+    buf.seek(0)
+    ui.clear()
+
+    saida = buf.getvalue()
+    assert "MNEMO · vault-teste (main:24)" in saida
+    assert "Bem-vindo" not in saida
+    assert "nemotron-3-super-120b-a12b" not in saida

@@ -160,6 +160,9 @@ class ChatUI:
         self._completer: Optional[CompleterType] = None
         self._session: Optional[PromptSession[Any]] = None
         self._barra_texto: str = ""
+        self._ultimo_welcome: Optional[
+            Tuple[str, str, Optional["EstadoConexao"], Optional["ResumoPainel"]]
+        ] = None
         # NÃO chama _setup_prompt_session aqui - lazy init
 
     @property
@@ -360,6 +363,7 @@ class ChatUI:
         from mnemo.estado import formatar_estado, glifo_estado
         from mnemo.mascote import construir_texto_mascote, suporta_meios_blocos
 
+        self._ultimo_welcome = (vault, model, estado, resumo)
         self.console.print()
         glifo = glifo_estado(self.console)
         linhas: List[str] = []
@@ -661,8 +665,11 @@ class ChatUI:
 
     def clear(self) -> None:
         self.console.clear()
-        self.welcome(self.config.get("vault_default", "vault-teste"),
-                     self.config.get("model_default", "nvidia/nemotron-3-super-120b-a12b"))
+        if self._ultimo_welcome is not None:
+            self.welcome(*self._ultimo_welcome)
+        else:
+            self.welcome(self.config.get("vault_default", "vault-teste"),
+                         self.config.get("model_default", "nvidia/nemotron-3-super-120b-a12b"))
 
     # ------------------------------------------------------------------ helpers para comandos
     def show_history_list(self, vault_root: str, since: Optional[str] = None, until: Optional[str] = None, model: Optional[str] = None, limit: int = 10) -> None:
