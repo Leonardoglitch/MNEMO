@@ -246,8 +246,11 @@ class ChatUI:
 
         @kb.add("c-c")
         def _cancel(event: Any) -> None:
-            # cancela input atual, não sai do programa
-            event.app.current_buffer.reset()
+            # limpa o input atual; se já estiver vazio, sai com KeyboardInterrupt
+            if event.app.current_buffer.text:
+                event.app.current_buffer.reset()
+            else:
+                event.app.exit(exception=KeyboardInterrupt())
 
         @kb.add("c-d")
         def _eof(event: Any) -> None:
