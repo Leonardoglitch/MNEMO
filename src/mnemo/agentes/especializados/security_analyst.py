@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -405,11 +406,11 @@ class SecurityAnalystAgent(SpecializedAgent):
             elif action == "auth":
                 result = await self._analyze_auth(input_data)
             elif action == "compliance":
-                result = await self._check_compliance(input_data)
+                raise NotImplementedError("Ação \'compliance\' ainda não implementada")
             elif action == "threat_model":
                 result = await self._generate_threat_model(input_data)
             elif action == "pentest":
-                result = await self._penetration_test_hints(input_data)
+                raise NotImplementedError("Ação \'pentest\' ainda não implementada")
             else:
                 raise ValueError(f"Ação desconhecida: {action}")
 
@@ -450,6 +451,7 @@ class SecurityAnalystAgent(SpecializedAgent):
             "findings_por_categoria": {},
         }
 
+        erros: List[str] = []
         for pattern in include_patterns:
             for filepath in Path(codebase_path).rglob(pattern):
                 if any(exc in str(filepath) for exc in exclude_patterns):
@@ -461,8 +463,12 @@ class SecurityAnalystAgent(SpecializedAgent):
                     
                     findings = self._analisar_arquivo_seguranca(filepath, content)
                     all_findings.extend(findings)
-                except Exception:
-                    pass
+                except Exception as e:
+                    # Nunca declarar limpo um ficheiro que não foi analisado.
+                    erros.append(f"{filepath}: {e}")
+
+        if erros:
+            metricas["ficheiros_com_erro"] = erros
 
         # Filtra por confiança
         all_findings = [f for f in all_findings if self._validar_confianca(f.confianca)]
@@ -526,7 +532,7 @@ class SecurityAnalystAgent(SpecializedAgent):
                     mensagem=f"Possible {pattern_info['name']} detected",
                     sugestao="Move to environment variables or secret manager",
                     confianca=0.85,
-                    codigo_trecho=linhas[line_no - 1].strip() if line_no <= len(linhas) else "",
+                    codigo_trecho="[segredo ocultado]",  # nunca repetir o segredo no relatório
                 ))
 
         return findings
@@ -541,7 +547,7 @@ class SecurityAnalystAgent(SpecializedAgent):
         entropy = 0
         for count in freq.values():
             p = count / len(string)
-            entropy -= p * (p.bit_length() - 1)
+            entropy -= p * math.log2(p)
         return entropy
 
     def _scan_injection(self, filepath: Path, content: str, linhas: List[str]) -> List[SecurityFinding]:

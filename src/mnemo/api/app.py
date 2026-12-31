@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import hmac
 import os
+from urllib.parse import urlsplit
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -373,6 +374,12 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
                     status_code=403,
                     content={"detail": "Acesso remoto recusado: defina MNEMO_API_TOKEN ou MNEMO_ALLOW_REMOTE=1"},
                 )
+            # Um browser local também é 127.0.0.1: trava CSRF e DNS rebinding.
+            nomes = [urlsplit("//" + request.headers.get("host", "")).hostname]
+            if "origin" in request.headers:
+                nomes.append(urlsplit(request.headers["origin"]).hostname)
+            if any(n not in {"127.0.0.1", "localhost", "::1", "testserver"} for n in nomes):
+                return JSONResponse(status_code=403, content={"detail": "Origem não permitida sem MNEMO_API_TOKEN"})
         if api_token is not None and request.url.path != "/health":
             hdr = request.headers.get("authorization", "")
             if not hdr.startswith("Bearer ") or not hmac.compare_digest(hdr[7:], api_token):
@@ -385,7 +392,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.get("/memoria/recall")
     def recall_endpoint(
         s: Servicos = Depends(obter_servicos),
-    consulta: str = Query(..., description="Consulta de busca"),
+    consulta: str = Query(..., min_length=1, description="Consulta de busca"),
     k: int = Query(8, ge=1, le=50),
     budget_tokens: int = Query(2000, ge=100, le=10000),
     tags: Optional[List[str]] = Query(None, description="Filtrar por tags (todas devem estar presentes)"),
@@ -445,7 +452,7 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.get("/memoria/recall/vetorial")
     def recall_vetorial_endpoint(
         s: Servicos = Depends(obter_servicos),
-        consulta: str = Query(..., description="Consulta de busca"),
+        consulta: str = Query(..., min_length=1, description="Consulta de busca"),
         k: int = Query(8, ge=1, le=50),
         budget_tokens: int = Query(2000, ge=100, le=10000),
         tags: Optional[List[str]] = Query(None, description="Filtrar por tags (todas devem estar presentes)"),
@@ -495,9 +502,9 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
     @app.get("/memoria/timeline")
     def timeline_endpoint(
         s: Servicos = Depends(obter_servicos),
-        granularidade: str = Query("day", description="Granularidade: day, week, month"),
-        since: Optional[str] = Query(None, description="Data ISO inicial (ex: 2026-01-01)"),
-        until: Optional[str] = Query(None, description="Data ISO final (ex: 2026-12-31)"),
+        granularidade: str = Query("day", pattern="^(day|week|month)$", description="Granularidade: day, week, month"),
+        since: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}", description="Data ISO inicial (ex: 2026-01-01)"),
+        until: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}", description="Data ISO final (ex: 2026-12-31)"),
         entidade: Optional[str] = Query(None, description="Filtrar por entidade (ex: Joao, Projeto Alpha)"),
         tipo: Optional[str] = Query(None, description="Filtrar por tipo: facto, decisao, preferencia, experiencia, observacao"),
         top_k_topicos: int = Query(5, ge=1, le=20, description="Quantos tópicos principais por bucket"),
@@ -1202,7 +1209,7 @@ _carregar_env()
 app = criar_app()
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
 
     # 127.0.0.1 por omissão: a API dá acesso às notas e não tem autenticação por defeito.
@@ -1219,3 +1226,7 @@ if __name__ == "__main__":
         host=host,
         port=int(os.environ.get("MNEMO_PORT", "8000")),
     )
+
+
+if __name__ == "__main__":
+    main()

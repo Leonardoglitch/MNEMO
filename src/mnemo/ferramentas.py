@@ -6,9 +6,11 @@ Todas respeitam as permissões configuradas no .vault/config.json.
 
 from typing import Any, Dict, List, Tuple, Optional
 
+import yaml
+
 from .permissoes import Permissoes, PermissaoNegada
 from .armazenamento import Armazenamento
-from .indexador import Indexador
+from .indexador import Indexador, separar_frontmatter
 
 
 class FerramentasVault:
@@ -263,6 +265,8 @@ class FerramentasVault:
         tags = args.get("tags", [])
         
         try:
+            if not self._frontmatter_valido(self.armazenamento.ler(caminho)):
+                return {"ok": False, "erro": "Frontmatter YAML inválido: corrige a nota antes de mexer nas tags."}
             if acao == "add":
                 novas_tags = []
                 for tag in tags:
@@ -282,8 +286,19 @@ class FerramentasVault:
             return {"ok": False, "erro": "Nota não encontrada.", "sugestao": "create_note"}
         except PermissaoNegada as e:
             return {"ok": False, "erro": str(e)}
+        except UnicodeDecodeError:
+            return {"ok": False, "erro": "A nota não está em UTF-8: guarda-a como UTF-8 e tenta outra vez."}
         except Exception as e:
             return {"ok": False, "erro": f"Erro ao manipular tags: {e}"}
+
+    @staticmethod
+    def _frontmatter_valido(conteudo: str) -> bool:
+        linhas, _ = separar_frontmatter(conteudo)
+        try:
+            yaml.safe_load("\n".join(linhas))
+        except yaml.YAMLError:
+            return False
+        return True
 
     def _search_by_tag(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Busca notas por tag(s)."""

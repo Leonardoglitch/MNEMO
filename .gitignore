@@ -61,3 +61,4 @@ serve_debug.py
 # Metadados de instalação e conversas do vault de teste
 *.egg-info/
 vault-teste/notas/historico/*.md
+.vault/indexar.lock

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +48,9 @@ def _resumir_motivo(motivo: Optional[str]) -> str:
         return "modo local forçado"
     texto = motivo.split("\n", 1)[0].strip()
     return (texto[:72] + "…") if len(texto) > 72 else texto
+
+
+CABECALHO = re.compile(r"^## (?:🧑|🤖|🔧)? ?(?:Tu|Utilizador|User|Mnemo|Assistente|Assistant|Tool)\s*$", re.I)
 
 
 class PathCompleter(Completer):
@@ -166,11 +170,13 @@ class ChatUI:
         # NÃO chama _setup_prompt_session aqui - lazy init
 
     @property
-    def session(self) -> PromptSession[Any]:
+    def session(self) -> Optional[PromptSession[Any]]:
         """Lazy initialization do PromptSession para evitar erro em testes sem console."""
         if self._session is None:
-            self._setup_prompt_session()
-        assert self._session is not None
+            try:
+                self._setup_prompt_session()
+            except Exception:
+                return None
         return self._session
 
     def _ensure_session(self) -> None:
@@ -233,7 +239,9 @@ class ChatUI:
         ]
         self._base_commands = base_commands
 
-        if vault_root:
+        if self._completer is not None:
+            completer = self._completer
+        elif vault_root:
             completer: CompleterType = PathCompleter(vault_root, base_commands)
         else:
             completer = WordCompleter(base_commands, ignore_case=True, sentence=True)
@@ -349,9 +357,9 @@ class ChatUI:
 
     def update_completer(self, vault_root: str) -> None:
         """Atualiza auto-complete com pastas permitidas do vault (com path completion)."""
-        self._ensure_session()
         self._completer = PathCompleter(vault_root, self._base_commands)
-        self.session.completer = self._completer
+        if self._session is not None:
+            self._session.completer = self._completer
 
     # ------------------------------------------------------------------ public API
     def mostrar_estado(self, estado: "EstadoConexao", detalhe: Optional[str] = None) -> None:
@@ -497,13 +505,12 @@ class ChatUI:
         self.console.print(f"[dim]{turn_summary} | {session_summary}[/dim]")
 
     def confirm(self, msg: str, default: bool = True) -> bool:
-        """Prompt de confirmação sim/não (usa prompt_toolkit)."""
-        from prompt_toolkit.shortcuts import prompt as pt_prompt
+        """Prompt de confirmação sim/não."""
         sufixo = " (S/n) " if default else " (s/N) "
         try:
-            resposta = pt_prompt(msg + sufixo).strip().lower()
+            resposta = self.console.input(msg + sufixo).strip().lower()
         except (EOFError, KeyboardInterrupt):
-            return default
+            return False  # cancelar nunca confirma
         if not resposta:
             return default
         return resposta in ("s", "sim", "y", "yes")
@@ -662,7 +669,11 @@ class ChatUI:
         # limpos ao submeter; reimprimimos só a linha do utilizador.
         from mnemo.barra import suporta_barras
 
-        result = str(self.session.prompt().strip())
+        sessao = self.session
+        if sessao is None:
+            result = str(self.console.input(prompt_text or "").strip())
+        else:
+            result = str(sessao.prompt().strip())
         if result:
             encoding = self.console.encoding or "utf-8"
             seta = "❯" if suporta_barras(encoding) else ">"
@@ -772,6 +783,10 @@ class ChatUI:
                     value = int(value)
                 elif isinstance(default, list):
                     value = [v.strip() for v in value.split(",")]
+            if key == "theme" and value not in ("auto", "dark", "light"):
+                raise ValueError("theme tem de ser auto, dark ou light")
+            if key.startswith("timeout") and not float(value) > 0:
+                raise ValueError(f"{key} tem de ser um número maior que 0")
             self.config.set(key, value)
             self.config.save()
             self.console.print(f"[success]Config[/success] {key} = [info]{value}[/info]")
@@ -867,7 +882,7 @@ class ChatUI:
         current_content: List[str] = []
 
         for line in txt.split("\n"):
-            if line.startswith("## "):
+            if CABECALHO.match(line):
                 # Nova mensagem
                 if current_role and current_content:
                     mensagens.append({"role": current_role, "content": "\n".join(current_content).strip()})
@@ -996,6 +1011,9 @@ class ChatUI:
         """
         Exporta histórico para JSON.
         """
+        if Path(output_file).exists() and not self.confirm(f"{output_file} já existe. Substituir?", default=False):
+            self.console.print("[muted]Exportação cancelada.[/muted]")
+            return
         hist_dir = Path(vault_root) / "notas" / "historico"
         if not hist_dir.exists():
             self.print_error("Diretório de histórico não existe.")
@@ -1029,7 +1047,7 @@ class ChatUI:
                 current_content: List[str] = []
 
                 for line in txt.split("\n"):
-                    if line.startswith("## "):
+                    if CABECALHO.match(line):
                         if current_role and current_content:
                             mensagens.append({"role": current_role, "content": "\n".join(current_content).strip()})
                         role_str = line[3:].strip()

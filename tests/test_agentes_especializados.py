@@ -9,6 +9,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _raiz_dos_agentes(tmp_path_factory, monkeypatch):
+    """Os projetos de teste vivem na pasta temporária, que passa a ser a raiz."""
+    import tempfile
+
+    monkeypatch.setenv("MNEMO_AGENT_ROOT", tempfile.gettempdir())
+
 from mnemo.agentes.especializados import (
     create_specialized_agent,
     AgentTask,

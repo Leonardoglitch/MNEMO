@@ -129,7 +129,7 @@ class DocWriterAgent(SpecializedAgent):
             elif action == "lint":
                 result = await self._lint_documentation(input_data)
             elif action == "translate":
-                result = await self._translate_docs(input_data)
+                raise NotImplementedError("Ação \'translate\' ainda não implementada")
             elif action == "examples":
                 result = await self._extract_examples(input_data)
             else:

@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple, Any, Dict
 import numpy as np
 
 from mnemo import Armazenamento, Permissoes
+from mnemo.bloqueio import bloqueio_de_ficheiro
 from mnemo.indexador import Indexador, separar_frontmatter
 from mnemo.memoria.embeddings import EmbeddingsIndisponiveis
 from mnemo.memoria import (
@@ -313,6 +314,11 @@ class Retain:
         return True, None
 
     def retain_vault(self, reparar: bool = False) -> RelatorioRetain:
+        """Sincroniza o vault; só um processo indexa de cada vez."""
+        with bloqueio_de_ficheiro(self.perms.raiz / ".vault" / "indexar.lock"):
+            return self._retain_vault(reparar)
+
+    def _retain_vault(self, reparar: bool) -> RelatorioRetain:
         """Sincroniza todo o vault: percorre pastas permitidas, processa notas alteradas."""
         relatorio = RelatorioRetain()
         validas = self.indexador._notas_validas()
@@ -412,10 +418,10 @@ class Retain:
             if match:
                 items = json.loads(match.group())
             else:
-                return []
+                raise RuntimeError("O modelo não devolveu um formato de memórias válido; tenta outra vez.")
 
         if not isinstance(items, list):
-            return []
+            raise RuntimeError("O modelo não devolveu um formato de memórias válido; tenta outra vez.")
 
         propostas = []
         limiar_duplicado = 0.90
@@ -472,18 +478,8 @@ source_count: 1
 """
             conteudo = f"{frontmatter}\n{texto}\n"
 
-            # Grava como rascunho
-            try:
-                self.armazenamento.criar(caminho, conteudo)
-                # Atualiza índice
-                self.indexador.atualizar_nota(caminho)
-            except Exception:
-                # Se já existe, tenta atualizar
-                try:
-                    self.armazenamento.editar(caminho, conteudo)
-                    self.indexador.atualizar_nota(caminho)
-                except Exception:
-                    pass
+            # Grava como rascunho; nunca substitui uma nota existente.
+            caminho = self._criar_sem_sobrepor(caminho, conteudo)
 
             propostas.append(Proposta(
                 tipo=tipo,
@@ -496,6 +492,23 @@ source_count: 1
             ))
 
         return propostas
+
+    def _criar_sem_sobrepor(self, caminho: str, conteudo: str) -> str:
+        """Cria a nota (com sufixo _2, _3... se já existir). Levanta erro se não gravar."""
+        base, n = caminho[:-3], 2
+        while self.perms.verificar(caminho).exists():
+            caminho, n = f"{base}_{n}.md", n + 1
+        self.armazenamento.criar(caminho, conteudo)
+        self.indexador.atualizar_nota(caminho)
+        return caminho
+
+    def listar_rascunhos(self) -> List[str]:
+        """Rascunhos de memória que estão no disco (de qualquer sessão)."""
+        pasta = self.perms.raiz / "notas" / "memoria"
+        return sorted(
+            f"memoria/{f.name}" for f in pasta.glob("*.md")
+            if "status: rascunho" in f.read_text(encoding="utf-8", errors="replace")
+        )
 
     def refletir_conversa(
         self,
@@ -643,6 +656,8 @@ source_count: 1
         for caminho in caminhos:
             try:
                 conteudo = self.armazenamento.ler(caminho)
+                if "status: rascunho" not in conteudo:
+                    raise ValueError("não é um rascunho")
                 linhas = conteudo.split("\n")
                 novas_linhas = []
                 for linha in linhas:
@@ -664,6 +679,8 @@ source_count: 1
         erros = []
         for caminho in caminhos:
             try:
+                if "status: rascunho" not in self.armazenamento.ler(caminho):
+                    raise ValueError("não é um rascunho")
                 self.armazenamento.apagar(caminho)
                 self.indexador.remover_nota(caminho)
                 rejeitados += 1

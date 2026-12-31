@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
@@ -154,7 +156,7 @@ def create_specialized_agent(
         parametros=config_overrides or {},
     )
     
-    return agent_class(
+    agente: SpecializedAgent = agent_class(
         memoria=memoria,
         config=config,
         recall=recall,
@@ -164,3 +166,34 @@ def create_specialized_agent(
         indexador=indexador,
         cliente_llm=cliente_llm,
     )
+    return _limitar_a_raiz(agente, agent_id)
+
+
+def _limitar_a_raiz(agente: SpecializedAgent, agent_id: str) -> SpecializedAgent:
+    """Valida os caminhos do pedido contra MNEMO_AGENT_ROOT antes de executar."""
+    original = agente.execute_specialized
+
+    async def executar(task: AgentTask) -> AgentTaskResult:
+        from mnemo.agentes.test_profiles import resolver_na_raiz
+
+        try:
+            entrada = dict(task.input)
+            ambito = dict(entrada.get("scope") or {})
+            pediu = [d for d in (entrada, ambito) if "codebase_path" in d]
+            for dados in pediu:
+                dados["codebase_path"] = str(resolver_na_raiz(dados["codebase_path"]))
+            if not pediu:
+                entrada["codebase_path"] = str(resolver_na_raiz("."))
+            if ambito:
+                entrada["scope"] = ambito
+            base = Path(entrada.get("codebase_path") or ambito["codebase_path"])
+            for ficheiro in entrada.get("files") or []:
+                resolver_na_raiz(base / ficheiro)
+        except ValueError as e:
+            return AgentTaskResult(task_id=task.id, agent_id=agent_id, status="failed", output={}, erro=str(e))
+        task.input = entrada
+        resultado: AgentTaskResult = await original(task)
+        return resultado
+
+    setattr(agente, "execute_specialized", executar)
+    return agente

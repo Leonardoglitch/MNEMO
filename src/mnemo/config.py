@@ -86,6 +86,19 @@ class Config:
         """Valida configuração e retorna lista de erros (vazia se OK)."""
         errors: List[str] = []
 
+        # Um valor mau gravado não pode impedir o arranque: volta ao padrão.
+        for chave in ("timeout", "timeout_pedido_s", "timeout_verificacao_s"):
+            valor = self.data.get(chave)
+            if chave in DEFAULTS or chave in self.data:
+                try:
+                    valido = float(str(valor)) > 0
+                except (TypeError, ValueError):
+                    valido = valor is None
+                if not valido:
+                    self.data[chave] = DEFAULTS.get(chave, 60)
+        if self.data.get("theme", "auto") not in ("auto", "dark", "light"):
+            self.data["theme"] = "auto"
+
         # API key não é obrigatória: sem ela o MNEMO arranca em modo offline local
         # (indicado pela bolinha ● Offline no painel de boas-vindas).
 

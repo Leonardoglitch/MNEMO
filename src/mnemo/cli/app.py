@@ -261,6 +261,7 @@ def executar_ciclo_ferramentas(
     shutdown_check: Optional[Callable[[], bool]] = None,
     token_counter: Optional[TokenCounter] = None,
     ao_tool: Optional[Callable[[str], None]] = None,
+    confirmar: Optional[Callable[[str], bool]] = None,
 ) -> tuple[str, Dict[str, int]]:
     """Envia mensagens ao modelo e executa as ferramentas que ele pedir.
     
@@ -324,7 +325,12 @@ def executar_ciclo_ferramentas(
                     )
                     continue
             try:
-                resultado = vault.executar(nome, argumentos)
+                if nome == "delete_note" and not (
+                    confirmar and confirmar(f"O modelo quer apagar {argumentos.get('caminho')}. Permitir?")
+                ):
+                    resultado = {"ok": False, "erro": "O utilizador não autorizou apagar a nota."}
+                else:
+                    resultado = vault.executar(nome, argumentos)
             except Exception as e:
                 resultado = {"ok": False, "erro": f"Erro ao executar ferramenta: {e}"}
             mensagens.append(
@@ -391,6 +397,33 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
             raise RuntimeError(f"Falha ao gravar histórico: {resultado.get('erro', 'erro desconhecido')}")
 
 
+def _preparar_vault(ui: ChatUI, raiz: Path) -> None:
+    """Vault vazio: cria a configuração mínima. Vault com memória antiga: cria a pasta."""
+    if not raiz.is_dir():
+        return
+    config = raiz / ".vault" / "config.json"
+    if config.exists() or any(p.name not in {".vault", ".gitlike"} for p in raiz.iterdir()):
+        return
+    pastas = ["projetos", "estudo", "historico", "memoria"]
+    for pasta in pastas:
+        (raiz / "notas" / pasta).mkdir(parents=True, exist_ok=True)
+    config.parent.mkdir(exist_ok=True)
+    config.write_text(json.dumps({"versao": 1, "todas_as_pastas": False, "pastas_permitidas": pastas}, indent=2), encoding="utf-8")
+    ui.console.print(f"[info]Vault novo preparado com as pastas: {', '.join(pastas)}[/info]")
+
+
+def _acrescentar_resposta(mensagens: List[Dict[str, Any]], texto: str) -> None:
+    """O ciclo de ferramentas já pode ter acrescentado a resposta final."""
+    ultima = mensagens[-1] if mensagens else {}
+    if not (ultima.get("role") == "assistant" and ultima.get("content") == texto):
+        mensagens.append({"role": "assistant", "content": texto})
+
+
+def _sair_sem_gravar(ui: ChatUI) -> bool:
+    """Sem terminal interativo não há quem responda: sai em vez de ficar em ciclo."""
+    return ui.confirm("Sair sem gravar?") or not sys.stdin.isatty()
+
+
 def _gravar_ou_avisar(
     ui: ChatUI, mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str, titulo: str | None,
     ja_gravado: list[Any],
@@ -447,6 +480,8 @@ def main() -> None:
         instrucao_sistema = INSTRUCAO_SISTEMA
 
     vault_path = config.get("vault_default", "vault-teste")
+
+    _preparar_vault(ui, Path(vault_path))
 
     # Validação de configuração no startup (vault existe, API key, pastas permitidas)
     errors = config.validate(vault_path)
@@ -617,6 +652,8 @@ def main() -> None:
 
         resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
         ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
+        if config.get("memoria_auto") and not vault.indexador.con.execute("SELECT 1 FROM trechos LIMIT 1").fetchone():
+            ui.console.print("[warning]A memória ainda não está indexada: corre /memoria reindex.[/warning]")
         definir_estado()
         bem_vindo_mostrado = True
 
@@ -627,19 +664,6 @@ def main() -> None:
 
         while True:
             # Verifica se foi pedido shutdown (signal handler ou except)
-            if shutdown_requested:
-                if ui.confirm("\nSair e gravar histórico?"):
-                    ui.console.print("\n[Saindo... a gravar histórico]")
-                    if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo, ja_gravado) \
-                            or ui.confirm("Sair sem gravar?"):
-                        break
-                    shutdown_requested = False
-                    continue
-                else:
-                    ui.console.print("[info]Continuando...[/info]")
-                    shutdown_requested = False
-                    continue
-
             try:
                 texto = ui.prompt("Tu: ")
             except (EOFError, KeyboardInterrupt):
@@ -649,8 +673,9 @@ def main() -> None:
                     sys.exit(1)
                 shutdown_requested = True
                 # Aviso imediato: 1º Ctrl+C
-                ui.console.print("\n[warning]Pressione Ctrl+C novamente para sair SEM gravar histórico.[/warning]")
+                ui.console.print("\n[warning]Ctrl+C outra vez sai SEM gravar; escreve sair para gravar.[/warning]")
                 continue
+            shutdown_requested = False  # só dois Ctrl+C seguidos saem
 
             if not texto:
                 continue
@@ -661,7 +686,7 @@ def main() -> None:
                 if low in {"sair", "exit", "quit"}:
                     ui.console.print("[Saindo... a gravar histórico]")
                     if _gravar_ou_avisar(ui, mensagens, vault_path, nome_modelo, conversa_titulo, ja_gravado) \
-                            or ui.confirm("Sair sem gravar?"):
+                            or _sair_sem_gravar(ui):
                         break
                     continue
 
@@ -736,7 +761,7 @@ def main() -> None:
                     elif subcommand == "import" and subcommand_arg:
                         ui.import_history(vault_path, subcommand_arg)
                     elif subcommand == "limpar":
-                        if not ui.confirm("Apagar TODO o histórico? Esta ação não pode ser desfeita."):
+                        if not ui.confirm("Apagar TODO o histórico? Esta ação não pode ser desfeita.", default=False):
                             continue
                         try:
                             with FerramentasVault(vault_path) as ferramentas:
@@ -766,7 +791,7 @@ def main() -> None:
                         ui.console.print("[warning]Uso:[/warning] /historico [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--model <modelo]]  |  /historico search <termo>  |  /historico load <id>  |  /historico export <arquivo.json> [--since ...] [--until ...] [--model ...]  |  /historico import <arquivo.json>")
                     continue
 
-                if texto.startswith("/tag"):
+                if texto == "/tag" or texto.startswith("/tag "):
                     parts = shlex.split(texto)
                     if len(parts) < 3:
                         ui.console.print("[warning]Uso:[/warning] /tag <caminho> add|remove|set <tag1> [tag2] ...")
@@ -851,6 +876,9 @@ def main() -> None:
                     try:
                         with FerramentasVault(vault_path) as ferramentas:
                             # Tenta apagar o ficheiro de histórico
+                            if Path(session_id).name != session_id or session_id in {".", ".."}:
+                                ui.console.print("[error]Identificador de sessão inválido[/error]")
+                                continue
                             resultado = ferramentas.executar("delete_note", {"caminho": f"historico/{session_id}.md"})
                             if resultado["ok"]:
                                 ui.console.print(f"[success]Sessão {session_id} eliminada.[/success]")
@@ -923,11 +951,7 @@ def main() -> None:
                         "MODELO\n"
                         "  /modelo nvidia/nemotron-3-ultra  # Troca modelo (sessão)\n\n"
                         "NOTAS (usam autocomplete Tab)\n"
-                        "  create_note projetos/plano.md     # Cria nota\n"
-                        "  read_note projetos/plano.md       # Lê nota\n"
-                        "  append_to_note projetos/plano.md  # Anexa conteúdo\n"
-                        "  search python                     # Busca semântica\n"
-                        "  list_files projetos/              # Lista pasta\n\n"
+                        "  Para criar, ler ou procurar notas, pede por palavras: o modelo usa as ferramentas.\n"
                         "CONVERSA\n"
                         "  /new                  # Nova conversa (limpa histórico atual)\n"
                         "  /delete <id>          # Elimina sessão do histórico\n"
@@ -1059,7 +1083,7 @@ def main() -> None:
                         ui.console.print(f"  Vetores ({provider.modelo}/{provider.dim}): {total_vetores}")
                         continue
                     elif sub == "limpar":
-                        if not ui.confirm("Apagar TODOS os dados da memória (vetores, trechos, FTS)? Esta ação não pode ser desfeita."):
+                        if not ui.confirm("Apagar TODOS os dados da memória (vetores, trechos, FTS)? Esta ação não pode ser desfeita.", default=False):
                             continue
                         try:
                             with FerramentasVault(vault_path) as ferramentas:
@@ -1272,7 +1296,6 @@ def main() -> None:
                             continue
                         ui.console.print("[success]Rebase realizado[/success]")
                         ui.console.print(f"  Sobre: {onto}")
-                        ui.console.print(f"  Resultado: {resultado}")
                         continue
                 
                     elif sub == "travel":
@@ -1378,7 +1401,9 @@ def main() -> None:
                             continue
                         nome = parts[2]
                         force = "--force" in parts
-                        branch_manager.delete_branch(nome, force)
+                        if not branch_manager.delete_branch(nome, force):
+                            ui.console.print("[error]Não apagada: branch ativa, protegida (main) ou inexistente[/error]")
+                            continue
                         ui.console.print("[success]Branch deletada[/success]")
                         ui.console.print(f"  Nome: {nome}")
                         continue
@@ -1622,6 +1647,7 @@ def main() -> None:
                     continue
 
                 if texto.startswith("/confirmar"):
+                    rascunhos_disco = retain.listar_rascunhos() if retain else []
                     if not memoria_auto:
                         ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                         continue
@@ -1632,7 +1658,7 @@ def main() -> None:
                         continue
                     selecao = parts[1:]
                     if selecao == ["todos"]:
-                        caminhos = list(rascunhos_por_indice.values())
+                        caminhos = list(rascunhos_por_indice.values()) or rascunhos_disco
                     else:
                         caminhos = [
                             rascunhos_por_indice.get(item, item) for item in selecao
@@ -1657,6 +1683,7 @@ def main() -> None:
                     continue
 
                 if texto.startswith("/rejeitar"):
+                    rascunhos_disco = retain.listar_rascunhos() if retain else []
                     if not memoria_auto:
                         ui.console.print("[muted]Memória desativada (memoria_auto=false no config)[/muted]")
                         continue
@@ -1667,7 +1694,7 @@ def main() -> None:
                         continue
                     selecao = parts[1:]
                     if selecao == ["todos"]:
-                        caminhos = list(rascunhos_por_indice.values())
+                        caminhos = list(rascunhos_por_indice.values()) or rascunhos_disco
                     else:
                         caminhos = [
                             rascunhos_por_indice.get(item, item) for item in selecao
@@ -1735,7 +1762,12 @@ def main() -> None:
                             except ValueError:
                                 pass
                             i += 1
+                        else:
+                            ui.console.print(f"[warning]Opção desconhecida ou sem valor: {escape(arg)}[/warning]")
+                            break
                         i += 1
+                    if i < len(parts):
+                        continue
                 
                     ui.console.print(f"[info]Gerando timeline ({granularidade})...[/info]")
                     resultado = recall.timeline(
@@ -1808,6 +1840,10 @@ def main() -> None:
                         "  /rejeitar <id>          # Elimina rascunho(s) pendente(s)\n"
                         "  /refletir        Consolida observações/opiniões por entidade (rascunhos)\n"
                         "  /refletir --bruto  Extrai observações brutas sem consolidar por entidade\n"
+                        "  /git             init, commit, log, diff, branch, checkout, merge, travel\n"
+                        "  /agente          listar, info, executar\n"
+                        "  /memoria         reindex, reparar, stats, limpar\n"
+                        "  /memorizar /refletir /confirmar /rejeitar\n"
                         "  /timeline        Timeline: --day|--week|--month --desde YYYY-MM-DD --ate YYYY-MM-DD --entidade \"João\" --tipo facto --top 5\n\n"
                         "GIT TEMPORAL (Versionamento, Branching, Time-Travel)\n"
                         "  /git init                    # Inicializa repositório\n"
@@ -1867,6 +1903,7 @@ def main() -> None:
                             shutdown_check=lambda: shutdown_requested,
                             token_counter=token_counter,
                             ao_tool=_registar_tool,
+                            confirmar=lambda pergunta: ui.confirm(pergunta, default=False),
                         )
                     if resposta_texto.startswith("(demasiados pedidos"):
                         ui.print_error(resposta_texto)
@@ -1896,7 +1933,7 @@ def main() -> None:
                             ui.console.print(f"[warning]Citações não encontradas no contexto: {', '.join(invalidas)}[/warning]")
                             ui.console.print("[dim]O modelo pode ter inventado estas referências.[/dim]")
                 
-                    mensagens.append({"role": "assistant", "content": resposta_texto})
+                    _acrescentar_resposta(mensagens, resposta_texto)
 
 
                 except KeyboardInterrupt:
@@ -1914,6 +1951,8 @@ def main() -> None:
                 except ErroModeloNVIDIA as e:
                     definir_estado("erro_llm", str(e))
                     mensagens.pop()
+                    ui.console.print(f"[error]O modelo não respondeu: {escape(str(e))}[/error]")
+                    ui.console.print("[muted]A mensagem não foi guardada. Confirma a chave e a rede (/status, /online).[/muted]")
                     continue
 
                 finally:
