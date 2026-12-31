@@ -49,7 +49,7 @@ from mnemo.agentes.especializados import (
     listar_agentes_especializados,
     get_agente_info,
 )
-from mnemo.config import Config, DEFAULTS
+from mnemo.config import Config, CONFIG_DIR, DEFAULTS
 from mnemo.cli.ui import ChatUI
 from mnemo.composicao import montar_memoria
 from rich.markup import escape
@@ -98,6 +98,21 @@ INSTRUCAO_SISTEMA = (
     "não por ti: não os executes nem os inventes. Se o utilizador perguntar por comandos "
     "disponíveis, indica `/ajuda`.\n"
 )
+
+
+def carregar_instrucao_sistema(caminho: Optional[Path] = None) -> str:
+    """Carrega o prompt editável do utilizador, criando-o com o padrão se necessário."""
+    caminho = caminho or CONFIG_DIR / "soul.md"
+    try:
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with caminho.open("x", encoding="utf-8") as ficheiro:
+                ficheiro.write(INSTRUCAO_SISTEMA)
+        except FileExistsError:
+            pass
+        return caminho.read_text(encoding="utf-8")
+    except OSError as e:
+        raise OSError(f"Não foi possível carregar as instruções do sistema em {caminho}: {e}") from e
 
 
 def coletar_resumo_painel(
@@ -425,6 +440,11 @@ def main() -> None:
     # UI criada ANTES da validação para poder mostrar erros no console
     config.set("theme", config.get("theme", "auto"))  # garante theme
     ui = ChatUI(config)
+    try:
+        instrucao_sistema = carregar_instrucao_sistema()
+    except OSError as e:
+        ui.console.print(f"[warning]{escape(str(e))} — será usado o prompt predefinido.[/warning]")
+        instrucao_sistema = INSTRUCAO_SISTEMA
 
     vault_path = config.get("vault_default", "vault-teste")
 
@@ -567,7 +587,7 @@ def main() -> None:
             if bem_vindo_mostrado:
                 reconstruir_memoria_se_ativa()
 
-        mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
+        mensagens = [{"role": "system", "content": instrucao_sistema}]
         rascunhos_por_indice: Dict[str, str] = {}
         token_counter = TokenCounter()
 
@@ -665,7 +685,7 @@ def main() -> None:
                         metrica = _replace(metrica, recall_trechos=len(resultados))
                         contexto_memoria = reflect.construir_contexto(texto, resultados, budget)
                         # Injeta contexto no system message temporariamente
-                        mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
+                        mensagens[0] = {"role": "system", "content": instrucao_sistema + "\n\n" + reflect.formatar_para_prompt(contexto_memoria)}
 
                 if texto == "/salvar":
                     if not any(m["role"] == "user" for m in mensagens):
@@ -709,7 +729,7 @@ def main() -> None:
                     elif subcommand == "load" and subcommand_arg:
                         loaded = ui.load_history_session(vault_path, subcommand_arg)
                         if loaded:
-                            mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
+                            mensagens = [{"role": "system", "content": instrucao_sistema}] + loaded
                             ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
                     elif subcommand == "export" and subcommand_arg:
                         ui.export_history(vault_path, subcommand_arg, since=since, until=until, model=model)
@@ -740,7 +760,7 @@ def main() -> None:
                             if selected:
                                 loaded = ui.load_history_session(vault_path, selected)
                                 if loaded:
-                                    mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}] + loaded
+                                    mensagens = [{"role": "system", "content": instrucao_sistema}] + loaded
                                     ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
                     else:
                         ui.console.print("[warning]Uso:[/warning] /historico [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--model <modelo]]  |  /historico search <termo>  |  /historico load <id>  |  /historico export <arquivo.json> [--since ...] [--until ...] [--model ...]  |  /historico import <arquivo.json>")
@@ -814,7 +834,7 @@ def main() -> None:
 
                 if texto == "/new":
                     # Nova conversa: mantém system message, limpa o resto
-                    mensagens = [{"role": "system", "content": INSTRUCAO_SISTEMA}]
+                    mensagens = [{"role": "system", "content": instrucao_sistema}]
                     token_counter = TokenCounter()
                     conversa_titulo = None
                     primeira_msg = True
@@ -1899,13 +1919,13 @@ def main() -> None:
                 finally:
                     # Restaura o system message original após cada tentativa.
                     if memoria_auto and contexto_memoria:
-                        mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA}
+                        mensagens[0] = {"role": "system", "content": instrucao_sistema}
                         contexto_memoria = None
             except Exception as e:
                 # Um comando com erro não pode fechar o programa nem perder a conversa.
                 logging.debug("Erro no turno", exc_info=True)
                 del mensagens[inicio_turno:]
-                mensagens[0] = {"role": "system", "content": INSTRUCAO_SISTEMA}
+                mensagens[0] = {"role": "system", "content": instrucao_sistema}
                 ui.console.print(f"[error]Erro: {escape(str(e))}[/error]")
 
 

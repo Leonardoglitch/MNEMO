@@ -88,6 +88,7 @@ def preparar_main(monkeypatch, vault_tmp, respostas, offline=False):
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(chat, "ChatUI", lambda config: ui)
     monkeypatch.setattr(chat, "carregar_env", lambda *a, **k: None)
+    monkeypatch.setattr(chat, "CONFIG_DIR", vault_tmp.parent / ".mnemo")
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: Config({"theme": "dark"})))
     monkeypatch.setattr(chat, "_salvar_historico", lambda *a, **k: None)
     return ui

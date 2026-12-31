@@ -77,6 +77,10 @@ cp .env.example .env
 
 A configuração persistente fica em `~/.mnemo/config.json` (criado automaticamente).
 Pode definir vault/modelo/tema padrão via CLI e gravar com `--save-config`.
+As instruções do assistente ficam em `~/.mnemo/soul.md`: o ficheiro é criado
+automaticamente na primeira execução com as instruções padrão e pode ser editado
+para personalizar o comportamento do assistente. Se não puder ser lido, o MNEMO
+avisa e usa as instruções padrão.
 O mascote pixel art acompanha o painel de boas-vindas. O estado da ligação à NVIDIA é mostrado
 na barra inferior (sem fazer chamadas de rede ao arranque — a primeira verificação acontece na
 primeira mensagem, com `timeout_verificacao_s=3`):

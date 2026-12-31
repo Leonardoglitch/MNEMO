@@ -19,8 +19,6 @@ env/
 agent.md
 test_export.json
 verify_import.txt
-teste_embeddings.py
-
 
 # Vault generated files
 **/.vault/index.db
@@ -32,6 +30,8 @@ Thumbs.db
 
 # Pasta de staging temporária
 novosficheiros/
+RELATORIO-MNEMO.doc
+AUDITORIA_COMPLETA_MNEMO.md
 
 # Planos de trabalho locais
 plan.md
