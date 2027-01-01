@@ -325,10 +325,14 @@ def executar_ciclo_ferramentas(
                     )
                     continue
             try:
-                if nome == "delete_note" and not (
-                    confirmar and confirmar(f"O modelo quer apagar {argumentos.get('caminho')}. Permitir?")
+                # Apagar exige sempre confirmação; escrever, sempre que há quem confirme.
+                precisa = nome == "delete_note" or (
+                    confirmar is not None and nome in {"create_note", "append_to_note", "tag_note"}
+                )
+                if precisa and not (
+                    confirmar and confirmar(f"O modelo quer executar {nome} em {argumentos.get('caminho')}. Permitir?")
                 ):
-                    resultado = {"ok": False, "erro": "O utilizador não autorizou apagar a nota."}
+                    resultado = {"ok": False, "erro": "O utilizador não autorizou esta alteração."}
                 else:
                     resultado = vault.executar(nome, argumentos)
             except Exception as e:
@@ -343,7 +347,10 @@ def executar_ciclo_ferramentas(
     return "(demasiados pedidos de ferramentas seguidos — parei para não entrar em ciclo)", usage_acumulado
 
 
-def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str = "", titulo: str | None = None) -> None:
+def _salvar_historico(
+    mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str = "", titulo: str | None = None,
+    destino: Optional[str] = None,
+) -> Optional[str]:
     """Grava histórico completo (incl. tool calls) em historico/YYYY-MM-DD_HH-MM[_titulo].md
     
     Formato do ficheiro:
@@ -356,7 +363,7 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
     from mnemo import FerramentasVault
 
     if not any(m["role"] == "user" for m in mensagens):
-        return  # sem conversa não há nada para guardar
+        return None  # sem conversa não há nada para guardar
 
     ts = datetime.now().strftime("%Y-%m-%d_%H-%M")
     sufixo = f"_{titulo}" if titulo else ""
@@ -387,6 +394,9 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
     conteudo = "\n".join(linhas)
 
     with FerramentasVault(raiz_vault) as v:
+        if destino and (v.armazenamento.perms.raiz / "notas" / destino).exists():
+            v.armazenamento.editar(destino, conteudo)  # continua a mesma sessão
+            return destino
         # Duas gravações no mesmo minuto: _2, _3, ... (mantém o formato que /historico lê).
         n = 2
         while (v.armazenamento.perms.raiz / "notas" / caminho).exists():
@@ -395,6 +405,7 @@ def _salvar_historico(mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: 
         resultado = v.executar("create_note", {"caminho": caminho, "conteudo": conteudo})
         if not resultado.get("ok"):
             raise RuntimeError(f"Falha ao gravar histórico: {resultado.get('erro', 'erro desconhecido')}")
+        return caminho
 
 
 def _preparar_vault(ui: ChatUI, raiz: Path) -> None:
@@ -402,6 +413,12 @@ def _preparar_vault(ui: ChatUI, raiz: Path) -> None:
     if not raiz.is_dir():
         return
     config = raiz / ".vault" / "config.json"
+    # Pasta do próprio MNEMO: se está autorizada mas não existe, cria-se.
+    try:
+        if "memoria" in json.loads(config.read_text(encoding="utf-8")).get("pastas_permitidas", []):
+            (raiz / "notas" / "memoria").mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError):
+        pass  # config ausente ou inválida: a validação do arranque explica
     if config.exists() or any(p.name not in {".vault", ".gitlike"} for p in raiz.iterdir()):
         return
     pastas = ["projetos", "estudo", "historico", "memoria"]
@@ -424,20 +441,34 @@ def _sair_sem_gravar(ui: ChatUI) -> bool:
     return ui.confirm("Sair sem gravar?") or not sys.stdin.isatty()
 
 
+def _conversa(mensagens: List[Dict[str, Any]]) -> list[Any]:
+    return [(m["role"], m.get("content")) for m in mensagens if m["role"] != "system"]
+
+
 def _gravar_ou_avisar(
     ui: ChatUI, mensagens: List[Dict[str, Any]], raiz_vault: str, modelo: str, titulo: str | None,
     ja_gravado: list[Any],
 ) -> bool:
-    """Grava o histórico; devolve False (com aviso) em vez de rebentar."""
-    conversa = [(m["role"], m.get("content")) for m in mensagens if m["role"] != "system"]
-    if ja_gravado == [conversa]:
-        return True  # p. ex. /salvar seguido de sair
+    """Grava o histórico; devolve False (com aviso) em vez de rebentar.
+
+    `ja_gravado` guarda [(conversa, ficheiro)] da última gravação: se a conversa
+    atual é a continuação dessa, o ficheiro é atualizado em vez de duplicado.
+    """
+    conversa = _conversa(mensagens)
+    destino = None
+    if ja_gravado:
+        anterior, ficheiro = ja_gravado[0]
+        if anterior == conversa:
+            return True  # p. ex. /salvar seguido de sair
+        if anterior and conversa[: len(anterior)] == anterior:
+            destino = ficheiro
     try:
-        _salvar_historico(mensagens, raiz_vault, modelo, titulo)
+        extra = {"destino": destino} if destino else {}
+        novo = _salvar_historico(mensagens, raiz_vault, modelo, titulo, **extra)
     except (RuntimeError, OSError) as e:
         ui.console.print(f"[error]{e}[/error]")
         return False
-    ja_gravado[:] = [conversa]
+    ja_gravado[:] = [(conversa, novo)]
     return True
 
 
@@ -653,7 +684,13 @@ def main() -> None:
         resumo = coletar_resumo_painel(vault, provider, git_store, memoria_auto)
         ui.welcome(vault.armazenamento.perms.raiz.name, nome_modelo, estado=estado, resumo=resumo)
         if config.get("memoria_auto") and not vault.indexador.con.execute("SELECT 1 FROM trechos LIMIT 1").fetchone():
-            ui.console.print("[warning]A memória ainda não está indexada: corre /memoria reindex.[/warning]")
+            if provider is not None and not getattr(provider, "online", True) and retain is not None:
+                # Em modo local o retain só indexa texto: nada sai do computador.
+                ui.console.print("[info]Primeira indexação do texto das notas...[/info]")
+                retain.retain_vault()
+                ui.console.print("[muted]Para pesquisa semântica, corre /memoria reindex quando estiveres online.[/muted]")
+            else:
+                ui.console.print("[warning]A memória ainda não está indexada: corre /memoria reindex.[/warning]")
         definir_estado()
         bem_vindo_mostrado = True
 
@@ -755,6 +792,7 @@ def main() -> None:
                         loaded = ui.load_history_session(vault_path, subcommand_arg)
                         if loaded:
                             mensagens = [{"role": "system", "content": instrucao_sistema}] + loaded
+                            ja_gravado[:] = [(_conversa(mensagens), f"historico/{subcommand_arg}.md")]
                             ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
                     elif subcommand == "export" and subcommand_arg:
                         ui.export_history(vault_path, subcommand_arg, since=since, until=until, model=model)
@@ -786,6 +824,7 @@ def main() -> None:
                                 loaded = ui.load_history_session(vault_path, selected)
                                 if loaded:
                                     mensagens = [{"role": "system", "content": instrucao_sistema}] + loaded
+                                    ja_gravado[:] = [(_conversa(mensagens), f"historico/{selected}.md")]
                                     ui.console.print("[success]Sessão carregada — pode continuar a conversa.[/success]\n")
                     else:
                         ui.console.print("[warning]Uso:[/warning] /historico [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--model <modelo]]  |  /historico search <termo>  |  /historico load <id>  |  /historico export <arquivo.json> [--since ...] [--until ...] [--model ...]  |  /historico import <arquivo.json>")
@@ -860,6 +899,7 @@ def main() -> None:
                 if texto == "/new":
                     # Nova conversa: mantém system message, limpa o resto
                     mensagens = [{"role": "system", "content": instrucao_sistema}]
+                    ja_gravado.clear()
                     token_counter = TokenCounter()
                     conversa_titulo = None
                     primeira_msg = True
@@ -889,6 +929,8 @@ def main() -> None:
                     continue
 
                 if texto == "/status":
+                    if estado.por_verificar:
+                        avaliar_estado(confirmar_llm=True)
                     ui.show_status(
                         vault_path,
                         cliente,
@@ -1282,7 +1324,8 @@ def main() -> None:
                         ui.console.print("[success]Merge realizado[/success]")
                         ui.console.print(f"  Branch: {branch}")
                         ui.console.print(f"  Estratégia: {strategy}")
-                        ui.console.print(f"  Resultado: {resultado_merge}")
+                        if resultado_merge.mensagem:
+                            ui.console.print(f"  {escape(resultado_merge.mensagem)}")
                         continue
                 
                     elif sub == "rebase":
@@ -1390,7 +1433,8 @@ def main() -> None:
                         if branches:
                             ui.console.print(f"[info]Branches ({len(branches)}):[/info]")
                             for b in branches:
-                                ui.console.print(f"  {b}")
+                                marca = "*" if b["ativa"] else " "
+                                ui.console.print(f"  {marca} {escape(b['nome'])}  {str(b['commit_id'] or '-')[:8]}")
                         else:
                             ui.console.print("[muted]Nenhuma branch encontrada.[/muted]")
                         continue
@@ -1464,6 +1508,20 @@ def main() -> None:
                         dry_run = True
                         timeout = 300
                     
+                        # Recusa argumentos que seriam ignorados em silêncio
+                        resto = list(parts[3:])
+                        sobras = []
+                        while resto:
+                            arg = resto.pop(0)
+                            if arg in {"--input", "--timeout"} and resto:
+                                resto.pop(0)
+                            elif arg not in {"--dry-run", "--no-dry-run"}:
+                                sobras.append(arg)
+                        if sobras:
+                            ui.console.print(f"[error]Argumento desconhecido: {escape(sobras[0])}[/error]")
+                            ui.console.print("[muted]Usa --input '{\"action\": \"scan\", \"codebase_path\": \"pasta\"}'[/muted]")
+                            continue
+
                         # Join remaining parts and parse
                         remaining = " ".join(parts[3:])
                     
@@ -1934,6 +1992,9 @@ def main() -> None:
                             ui.console.print("[dim]O modelo pode ter inventado estas referências.[/dim]")
                 
                     _acrescentar_resposta(mensagens, resposta_texto)
+                    usado = getattr(cliente, "ultimo_modelo", None)
+                    if isinstance(usado, str) and usado != cliente.modelo:
+                        ui.console.print(f"[warning]Respondeu o modelo de reserva {escape(usado)}, não {escape(cliente.modelo)}.[/warning]")
 
 
                 except KeyboardInterrupt:

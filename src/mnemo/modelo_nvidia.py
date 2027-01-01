@@ -181,10 +181,12 @@ class ClienteNVIDIA:
                     if stream:
                         # Abre a ligação DENTRO do try/except para capturar erros HTTP
                         resposta = self._abrir_stream(corpo)
+                        self.ultimo_modelo = modelo
                         # Retorna generator que processa a resposta já aberta
                         return self._processar_stream(self._iter_stream(resposta), resposta)
                     else:
                         resultado = self._pedido_json(corpo)
+                        self.ultimo_modelo = modelo
                         return self._extrair_mensagem(resultado)
 
                 except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:

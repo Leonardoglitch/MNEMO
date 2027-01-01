@@ -49,7 +49,7 @@ MNEMO/
 │   ├── indexador.py
 │   ├── modelo_nvidia.py
 │   └── permissoes.py
-├── tests/              # 469 testes pytest
+├── tests/              # 486 testes pytest
 ├── vault-teste/        # vault de demonstração (commit-safe)
 ├── pyproject.toml      # dependências e entrypoints (mnemo, mnemo-api)
 ├── .env.example        # template de variáveis
@@ -223,7 +223,7 @@ mnemo
 
 ```bash
 python -m pytest tests/ -v
-# 469 testes coletados: ver secção "Estrutura de Testes"
+# 486 testes coletados: ver secção "Estrutura de Testes"
 # A suite é idempotente: pode ser executada duas vezes seguidas sem limpeza.
 ```
 
@@ -271,7 +271,7 @@ tests/
 └── test_timeline.py             # Linha temporal
 ```
 
-**Total: 469 testes coletados** (confirmado por execução real)
+**Total: 486 testes coletados** (confirmado por execução real)
 
 ### Convenções de Código
 

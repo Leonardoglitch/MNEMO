@@ -226,8 +226,8 @@ def test_030_tag_nao_reescreve_frontmatter_invalido(vault):
     nota = vault / "notas" / "estudo" / "m.md"
     nota.write_bytes(b"---\ntags: [a\n---\ncorpo\n")
     with FerramentasVault(str(vault)) as v:
-        r = v.executar("tag_note", {"caminho": "estudo/m.md", "adicionar": ["z"]})
-    assert not r["ok"] and nota.read_bytes() == b"---\ntags: [a\n---\ncorpo\n"
+        r = v.executar("tag_note", {"caminho": "estudo/m.md", "acao": "add", "tags": ["z"]})
+    assert "Frontmatter" in r["erro"] and nota.read_bytes() == b"---\ntags: [a\n---\ncorpo\n"
 
 
 @pytest.mark.parametrize("url", ["/memoria/timeline?granularidade=seculo", "/memoria/timeline?since=abc",

@@ -58,7 +58,9 @@ class Armazenamento:
     @staticmethod
     def _escrever_atomico(alvo: Path, conteudo: str) -> None:
         tmp = alvo.with_name(alvo.name + ".tmp")
-        tmp.write_text(conteudo, encoding="utf-8")
+        # Mantém o fim de linha que o ficheiro já tinha (Windows usa CRLF).
+        fim = "\r\n" if alvo.exists() and b"\r\n" in alvo.read_bytes() else None
+        tmp.write_text(conteudo, encoding="utf-8", newline=fim)
         os.replace(tmp, alvo)
 
     # --- operações ---

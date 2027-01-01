@@ -395,17 +395,20 @@ class Indexador:
             return dict(cache[1])
 
         validas: Dict[str, Path] = {}
-        for raiz in self.perms.raizes_permitidas():
+        permitidas = self.perms.raizes_permitidas()  # já resolvidas
+        for raiz in permitidas:
             if not raiz.is_dir():
                 continue
             for ficheiro in raiz.rglob("*.md"):
                 rel = ficheiro.relative_to(self.perms.notas)
                 if any(parte.startswith(".") for parte in rel.parts):
                     continue  # ignora pastas ocultas (.obsidian, .trash, ...)
-                try:
-                    alvo = self.perms.verificar(rel.as_posix())
-                except PermissaoNegada:
-                    continue  # p. ex. link simbólico que aponta para fora
+                # Mesma regra de Permissoes.verificar: um link para fora fica de fora.
+                alvo = ficheiro.resolve()
+                if not alvo.is_relative_to(self.perms.notas) or not any(
+                    alvo.is_relative_to(p) for p in permitidas
+                ):
+                    continue
                 if alvo.is_file():
                     validas[self._rel(alvo)] = alvo
         self._notas_validas_cache = (chave_cache, dict(validas))

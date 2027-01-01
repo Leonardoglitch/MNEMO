@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import hmac
 import os
+import uuid
 from urllib.parse import urlsplit
 import sqlite3
 import threading
@@ -72,7 +73,7 @@ class GitInitRequest(BaseModel):
 
 
 class GitCommitRequest(BaseModel):
-    message: str
+    message: str = Field(..., pattern=r"\S")
     autor: str = "api"
     arquivos: Optional[List[str]] = None
 
@@ -128,7 +129,7 @@ class GitBisectRequest(BaseModel):
 # --- Specialized Agents Models ---
 
 class AgenteExecutarRequest(BaseModel):
-    task_id: str
+    task_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     input: Dict[str, Any]
     dry_run: bool = True
     timeout_seg: int = Field(default=300, ge=1, le=3600)
@@ -892,6 +893,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         if pedido.acao == "show":
             tt = TimeTravel(s.git)
             commit = tt._show_commit(pedido.ref)
+            if not commit or "erro" in commit:
+                raise HTTPException(404, f"Ref não encontrada: {pedido.ref}")
             return {"commit": commit}
         
         # checkout e restore_file são escritas - usa write_lock
@@ -921,6 +924,8 @@ def criar_app(servicos: Optional[Servicos] = None) -> FastAPI:
         # `ref` é opcional no pedido: sem ele (ou com null) usa-se HEAD.
         ref = pedido.ref or "HEAD"
         blame = tt.blame(pedido.arquivo, ref)
+        if not blame:
+            raise HTTPException(404, "Ficheiro inexistente nessa ref ou caminho inválido")
         return {"arquivo": pedido.arquivo, "ref": ref, "blame": blame}
 
     @app.post("/memoria/git/bisect")
